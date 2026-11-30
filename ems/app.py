@@ -18,7 +18,7 @@ from .card import CardArbiter, CardBudget
 from .config import Settings
 from .context import Context
 from .errors import INTERNAL, INVALID_REQUEST, OP_NOT_SERVED, EmsError
-from .ops import audio, copy_tags, damage, deblur, defects, denoise, document, document_page, faces, fingerprint, image, inpaint, media, ocr, pages, shots, speech, storyboard, stream, system, text, transcode, transcodes, unfade, video, vision, watches
+from .ops import audio, copy_tags, damage, deblur, defects, denoise, document, document_batch, document_page, document_scan, document_searchable, faces, fingerprint, image, inpaint, media, ocr, pages, shots, speech, storyboard, stream, system, text, transcode, transcodes, unfade, video, vision, watches
 from .remote import Mounts, open_live, open_written
 from .tools.audio import AudioCache
 from .tools.exiftool import ExifTool
@@ -29,7 +29,7 @@ from .transcodes import Transcodes
 from .watches import Watches, ffmpeg_crop, ffmpeg_frames
 from .worker import QUERY_FAMILIES, Worker
 
-OP_MODULES = (media, image, copy_tags, unfade, inpaint, defects, damage, denoise, deblur, video, storyboard, shots, audio, transcode, stream, fingerprint, document, document_page, ocr, faces, speech, vision, text, watches, pages, transcodes)
+OP_MODULES = (media, image, copy_tags, unfade, inpaint, defects, damage, denoise, deblur, video, storyboard, shots, audio, transcode, stream, fingerprint, document, document_batch, document_page, document_scan, document_searchable, ocr, faces, speech, vision, text, watches, pages, transcodes)
 
 
 def log(message: str) -> None:

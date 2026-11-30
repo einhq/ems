@@ -18,6 +18,7 @@ tools = [
   "pi-heif",
   "rawpy",
   "pypdfium2",
+  "zxing-cpp",
   "python-docx",
   "odfpy",
 ]

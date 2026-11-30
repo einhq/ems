@@ -514,6 +514,10 @@ ENV PATH="/opt/ffmpeg/bin:$PATH"
 # The HTTP front. Pinned floors only; the model stack above is what decides compatibility.
 RUN pip install --no-cache-dir "fastapi>=0.115" "uvicorn[standard]>=0.30"
 
+# The barcode reader of scanned pages (`document.pages`, ems/tools/sheets.py): zxing-cpp,
+# Apache-2.0, its library in the wheel. After the models, so a change to it rebuilds none of them.
+RUN pip install --no-cache-dir zxing-cpp==3.2.0.post1
+
 # sshfs, which mounts a caller's files (ems/remote.py), and socat, which carries each of its
 # connections (ems/files_connect.py); the container needs /dev/fuse and SYS_ADMIN for it, which
 # EMS, running as ems, reaches through fusermount3 alone.

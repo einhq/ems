@@ -1230,6 +1230,91 @@ points, `{ "width", "height" }`) and, with `pdf`, `pdf: { "path", "bytes" }`. `m
 `pypdfium2/<version>+magick/<version>`, with `soffice/<version>` between them for a converted
 document.
 
+### 4.21c `document.searchable` _(implemented, 0.6.5)_
+
+A scanned document, or a photographed page, as a PDF whose text a viewer finds and selects:
+`{ "file": {…}, "output": { "path": "…/searchable.pdf" } }`.
+
+- **A PDF:** each page with no usable text layer (fewer than `EMS_OCR_MIN_PAGE_CHARS` characters),
+  at most `EMS_OCR_MAX_PAGES` of them, is rasterized at `EMS_OCR_DPI` and read as `ocr.read` reads a
+  picture. Each line read is laid on the page as invisible text over its words, stretched to its
+  box; the page's own content is left as it is.
+  - A page PDFium turns (`/Rotate`) gets no text, and is counted in `turned`.
+  - A PDF whose pages all carry text writes nothing.
+- **A picture** (JPEG, HEIF and the rest `ocr.read` takes) becomes one page as large as it prints at
+  200 pixels to the inch. The picture is in its display frame (`file.angle`, `file.mirror`), as
+  JPEG, with its lines laid over it the same way.
+- **The text** is set in DejaVu Sans, embedded, so every letter the reader writes is kept. The PDF is
+  not made PDF/A.
+- **Anything else** is `unsupported`; an `output` not named `.pdf` is `invalid_request`. Runs in the
+  `tools` lane and takes a model slot for each page it reads.
+
+Result: `{ "pages", "read", "lines", "turned", "pdf": { "path", "bytes" } | null }`: the document's
+pages, how many were read, the lines laid, the turned pages left without text, and the PDF written.
+The PDF is published only once it is whole. `meta.producer` is `pypdfium2/<version>+<the reader's
+producer>`, or `pypdfium2/<version>` when nothing was read.
+
+### 4.21d `document.scan` _(implemented, 0.6.5)_
+
+Phone photos of pages as a scanned document, one PDF of the pages in the order given:
+`{ "pages": [ { "file": {…} }, … ], "output": { "path": "…/letter.pdf" } }`, from 1 to 50 pictures.
+
+Each picture is read in its display frame (`file.angle`, `file.mirror`) and straightened without a
+model, on the CPU:
+
+- **The page is found**: its outline among the picture's edges, or the bright paper against a
+  table of another tone. It must be a four-cornered, convex outline covering at least 15 % of the
+  picture, with no corner on the picture's border, its corners within 40° of square, and the paper
+  inside unlike what lies just outside on three sides at least. A picture with no such page (the
+  page fills it, or lies on a table as pale as itself) is kept whole.
+- **Flattened**: the page is mapped onto a rectangle as wide and tall as its longer sides, less
+  half a percent all round, so no edge of the table shows.
+- **Stood up and levelled** by its writing: a quarter turn when its lines run down it, levelled
+  within 15°, turned over when its letters' ascenders hang below its lines. Where the writing does
+  not say which way is up (a form of boxes, a receipt in columns, a hand), the page keeps the way up
+  it was photographed with, laid back on its side rather than guessed.
+- **Evenly lit**: each colour divided by the light on the paper, so shadows and a light from one
+  side go and the paper turns white; ink and stamps keep their colour.
+
+Each page is a JPEG in the PDF, its longer side at most 4000 pixels, printing at 200 pixels to the
+inch or smaller, so that no side is longer than A4's. The PDF has no text layer:
+`document.searchable` (_4.21c_) lays one. Anything but a picture is `unsupported`; an `output` not
+named `.pdf` is `invalid_request`. Runs in the `tools` lane.
+
+Result: `{ "pages": [ { "corners", "turns", "skew", "width", "height" } ], "pdf": { "path", "bytes" } }`:
+for each page, its corners in the picture as fractions clockwise from the top left (`null` when
+none was found), the quarter turns and the degrees it was turned by, counter-clockwise, and its
+size in pixels; and the PDF written, published only once it is whole. `meta.producer` is
+`page/1+opencv/<version>+pypdfium2/<version>`; `page/<n>` moves whenever the same photos would
+give another document.
+
+### 4.21e `document.pages` _(implemented, 0.6.5)_
+
+What each page of a PDF is, for finding the separator sheets of a scanner's run and archive serial
+number stickers: `{ "file": {…} }` →
+`{ "count": 10, "pages": [ { "blank": false, "ink": 0.0209, "barcodes": [ { "format": "Code128", "text": "ASN00012" } ] }, … ] }`.
+
+- **`barcodes`**, top to bottom, are read by zxing-cpp: QR, Data Matrix, Aztec, PDF417 and the
+  common 1D codes (Code 128, Code 39, Code 93, Codabar, EAN, UPC, ITF), `format` as zxing-cpp names
+  them. A page that is one scanned picture is read at that picture's own resolution, where a
+  sticker's narrow bars are still apart; another page is drawn at 300 dpi.
+- **`blank`**: less than 0.05 % of the page's middle (5 % margins left out, where a feeder leaves
+  shadows) is darker than its paper by 60 grey levels, specks of a pixel or two not counted. `ink`
+  is that share. The back of a one-sided sheet with its print showing faintly through is blank.
+- At most 500 pages are read; `count` is the PDF's own. Anything but a PDF is `unsupported`. Runs in
+  the `tools` lane, on the CPU.
+
+`meta.producer` is `pypdfium2/<version>+zxing-cpp/<version>`.
+
+### 4.21f `document.split` _(implemented, 0.6.5)_
+
+Pages of a PDF copied into new PDFs: `{ "file": {…}, "parts": [ { "pages": [1, 2], "output": { "path": "…/part 1.pdf" } }, … ] }`,
+up to 100 parts. Each part holds the pages it names, 1-based, in that order, copied as they are:
+nothing is drawn again or compressed anew. A page the PDF lacks is `invalid_request`, as is an
+`output` not named `.pdf`; anything but a PDF is `unsupported`. Each part is published only once it
+is whole. Result: `{ "parts": [ { "path", "pages", "bytes" } ] }`; `meta.producer` is
+`pypdfium2/<version>`.
+
 ### 4.21a `ocr.read` _(implemented, 5.1)_
 
 The lines of text in a picture, for search by the words in it: `{ "file": {…}, "engine": "photo",
