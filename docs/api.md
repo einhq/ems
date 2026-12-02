@@ -760,7 +760,7 @@ pointer.
   refused.
 - The whole picture is decoded on the card; without one, or when that fails, only keyframes are,
   so a tile repeats until the next keyframe. `meta.producer` names which ran
-  (`ffmpeg/9.0.1/cuda+magick/…`, `…/keyframes+…`).
+  (`ffmpeg/9.1/cuda+magick/…`, `…/keyframes+…`).
 - The sheet is encoded as `image.renditions` encodes, through a temporary file beside it. It runs
   in the `encodes` lane.
 
@@ -803,7 +803,7 @@ Result:
 — `t` in seconds on the file's own clock, at the new shot's first frame, `params` the rules the
 cuts were found with. With
 `debug`, also every `candidates` entry over the threshold and the per-frame `scores`.
-`meta.producer` names the model and the decode (`transnetv2+ffmpeg/9.0.1/cuda`).
+`meta.producer` names the model and the decode (`transnetv2+ffmpeg/9.1/cuda`).
 
 ### 4.6 `video.transcode` _long_ _(implemented)_
 
@@ -833,7 +833,7 @@ cuts were found with. With
 
 EMS chooses the chain and falls back on its own — everything in VRAM, then a CPU decode into
 the GPU encoder, then the CPU alone — and `meta.producer` names what ran
-(`ffmpeg/9.0.1/av1_nvenc/cuda`, `…/av1_nvenc/upload`, `…/libsvtav1`). A CPU decode's memory
+(`ffmpeg/9.1/av1_nvenc/cuda`, `…/av1_nvenc/upload`, `…/libsvtav1`). A CPU decode's memory
 footprint is projected from the frame count before it starts and a source over the budget is
 encoded as several windows, one process each, joined by a stream copy with the audio encoded
 once over the whole clip; only a source whose windows cannot be placed is **`refused`** —
@@ -880,7 +880,7 @@ makes, which a player seeks in by asking for another segment (_0.4.4_).
 - `hints.source_codec` as in `video.transcode`.
 
 The answer is `200` with `Content-Type: video/mp4` (`video/mp2t` for `mpegts`) and `EMS-Producer` naming what runs
-(`ffmpeg/9.0.1/h264_nvenc/cuda`, `…/h264_nvenc/upload`, `…/libopenh264`). The header goes out
+(`ffmpeg/9.1/h264_nvenc/cuda`, `…/h264_nvenc/upload`, `…/libopenh264`). The header goes out
 at once and then a fragment at least every second, with a keyframe at the start and every two seconds after; the picture
 is High profile at level 4.1, at most 8 Mbit/s. The encoder is chosen before the first byte, as
 `video.transcode` chooses (everything in VRAM, a CPU decode into NVENC, the CPU alone), so a failure
@@ -1503,7 +1503,7 @@ What this EMS can do, for a caller to check before it relies on it:
 { "api": "0.4.6", "name": "fry", "build": { "version": "0.1.0", "commit": "fb6a7d9", "date": "2026-11-07T18:02:11+01:00" },
   "gpu": { "present": true, "name": "NVIDIA GeForce RTX 5060 Ti", "memory_mb": 16311 },
   "ops": [ "media.probe", "faces.detect", … ],
-  "tools": { "exiftool": "13.10", "ffprobe": "9.0.1", "ffmpeg": "9.0.1", "magick": "7.1.1" },
+  "tools": { "exiftool": "13.10", "ffprobe": "9.1", "ffmpeg": "9.1", "magick": "7.1.1" },
   "models": { "text_embed": "bge-m3", "whisper": "large-v3", "faces": "retinaface-r34+transface",
               "image_embed": "ViT-SO400M-16-SigLIP2-384__webli", "ocr": "PP-OCRv6_medium+multicentury-ppocrv6-medium+multicentury-htr-model+trocr-large-handwritten",
               "damage": "damage/2+bopb-detection",

@@ -69,9 +69,9 @@ The Python packages in /opt/venv carry their own licences in their dist-info fol
 
 ## Under the GPL
 
-The image's ffmpeg, in /opt/ffmpeg, is BtbN's LGPL build of FFmpeg 9.0.1
-(https://github.com/BtbN/FFmpeg-Builds, its build ffmpeg-n9.0.1-11-ge47273f4d9-linux64-lgpl-9.0);
-its source is that tag's FFmpeg, https://github.com/FFmpeg/FFmpeg/tree/e47273f4d9, and BtbN's
+The image's ffmpeg, in /opt/ffmpeg, is BtbN's LGPL build of FFmpeg 9.1
+(https://github.com/BtbN/FFmpeg-Builds, its build ffmpeg-n9.1-7-gb19b76de55-linux64-lgpl-9.1);
+its source is that tag's FFmpeg, https://github.com/FFmpeg/FFmpeg/tree/b19b76de55, and BtbN's
 scripts, which also build the libraries in it, among them Chromaprint, which EMS fingerprints
 audio with. The image does not modify it. The image's GPL code is in Debian's packages, as Debian
 below says.

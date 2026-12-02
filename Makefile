@@ -14,8 +14,8 @@ CONTAINER_NAME ?= ems
 
 # Build arguments, passed as --build-arg: these win over the Containerfile's defaults.
 TORCH_CUDA      ?= cu130
-FFMPEG_BUILD    ?= autobuild-2026-08-31-13-27
-FFMPEG_ASSET    ?= ffmpeg-n9.0.1-11-ge47273f4d9-linux64-lgpl-9.0
+FFMPEG_BUILD    ?= autobuild-2026-11-30-12-45
+FFMPEG_ASSET    ?= ffmpeg-n9.1-7-gb19b76de55-linux64-lgpl-9.1
 
 # Run arguments. EMS has no files of its own: it mounts each request's from its caller
 # (docs/api.md, 3.1), for which the container has /dev/fuse and SYS_ADMIN.

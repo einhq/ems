@@ -21,7 +21,7 @@ async def _first_line(args: list[str]) -> str:
 
 
 async def tool_version(name: str) -> str:
-    """`exiftool` → `13.10`, `ffprobe` → `9.0.1`, `magick` → `7.1.1`, `soffice` → `25.2.3.2`; `absent` when not installed."""
+    """`exiftool` → `13.10`, `ffprobe` → `9.1`, `magick` → `7.1.1`, `soffice` → `25.2.3.2`; `absent` when not installed."""
     async with _lock:
         if name in _cache:
             return _cache[name]

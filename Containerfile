@@ -472,7 +472,7 @@ RUN pip install --no-cache-dir --no-deps fireredvad==0.0.2 kaldiio==2.18.1 kaldi
     assert probs.shape[1] == 3, probs.shape"
 ENV CFG_FIREREDVAD_REVISION=${FIREREDVAD_REVISION}
 
-# ffmpeg 9.0.1, from BtbN's static LGPL builds. The image installs no distro ffmpeg.
+# ffmpeg 9.1, from BtbN's static LGPL builds. The image installs no distro ffmpeg.
 #
 # The LGPL build, not the GPL one: EMS encodes AV1 only, so it needs none of what --enable-gpl
 # adds (libx264, libx265, xvid and GPL-only filters such as vidstab, frei0r and hqdn3d, none of
@@ -484,10 +484,11 @@ ENV CFG_FIREREDVAD_REVISION=${FIREREDVAD_REVISION}
 #
 # What 9 buys is transpose_cuda (absent from 8.1). It keeps a *rotated* video's whole filter
 # chain on the GPU: yadif_cuda,scale_cuda,transpose_cuda -> av1_nvenc with no hwdownload and no
-# CPU hop. See ems/tools/encode.py.
+# CPU hop. See ems/tools/encode.py. 9.1 adds a much improved built-in AAC encoder, which every
+# sound EMS encodes goes through: the LGPL build has no fdk-aac, so `aac` is the only one there is.
 #
-# This follows upstream's n9.0 release branch, not git master. Pin via the dated release tag,
-# whose asset name records the exact release-branch commit; the `latest` tag's `n9.0-latest`
+# This follows upstream's n9.1 release branch, not git master. Pin via the dated release tag,
+# whose asset name records the exact release-branch commit; the `latest` tag's `n9.1-latest`
 # asset is a moving target. BtbN keeps only month-end dated builds long-term, so prefer one of
 # those whenever the branch has one. Debian's own ffmpeg is a GPL build, so it is no way back.
 #
@@ -499,8 +500,8 @@ ENV CFG_FIREREDVAD_REVISION=${FIREREDVAD_REVISION}
 #
 # The tools are spawned by name (ems/tools/run.py), so one PATH entry keeps every caller on this
 # binary.
-ARG FFMPEG_BUILD=autobuild-2026-08-31-13-27
-ARG FFMPEG_ASSET=ffmpeg-n9.0.1-11-ge47273f4d9-linux64-lgpl-9.0
+ARG FFMPEG_BUILD=autobuild-2026-11-30-12-45
+ARG FFMPEG_ASSET=ffmpeg-n9.1-7-gb19b76de55-linux64-lgpl-9.1
 RUN curl -fsSL "https://github.com/BtbN/FFmpeg-Builds/releases/download/${FFMPEG_BUILD}/${FFMPEG_ASSET}.tar.xz" \
     | tar -xJ -C /opt \
     && mv "/opt/${FFMPEG_ASSET}" /opt/ffmpeg \
