@@ -428,8 +428,8 @@ def _read_upright(image_path: str, angle, mirror):
     outside the family's lock (registry.decode_all).
     """
     # Read through PIL rather than cv2.imread: cv2 has no HEIF or RAW decoder at all. The
-    # rotation moves with it — `open_display` is the one place that knows which formats arrive
-    # already turned.
+    # rotation moves with it — `image_io` is the one place that knows which readers turn a
+    # picture as they load it, and undoes it.
     import image_io
 
     return registry.decode_all(lambda path: image_io.open_display_bgr(path, angle, mirror), [image_path])[0]

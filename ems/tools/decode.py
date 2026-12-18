@@ -11,8 +11,8 @@ Orientation is the subtle part, and it differs per family because the decoders d
   still owed on the decoded file.
 - **HEIF rotates in ImageMagick.** libheif applies the container's `irot` on decode, so what
   comes out of `convert` is already turned by it, and the turn still owed is the caller's angle
-  minus the `irot` — the *residual*. exiftool reports the `irot` as `Rotation` in quarter
-  turns anticlockwise (numeric), which is why it is read with `-n` and only for a HEIF.
+  minus the `irot` — the *residual*. exiftool reports the `irot` as `Rotation`, anticlockwise,
+  read with `-n` and only for a HEIF: in quarter turns from exiftool 13, in degrees before.
 
 An EXIF Orientation moves nothing in either reader, so it never enters this arithmetic.
 """
@@ -100,9 +100,11 @@ async def applied_angle(path: str, timeout: float) -> int:
     if not text:
         return 0
     try:
-        return normalize_angle(float(text) * 90)
+        value = float(text)
     except ValueError:
         return 0
+    # exiftool 13 prints quarter turns (3), exiftool 12 degrees (270).
+    return normalize_angle(value * 90 if 0 <= value <= 3 else value)
 
 
 async def _convert(src: str, out: str, timeout: float, extra: list[str] | None = None) -> str:

@@ -1,5 +1,6 @@
 """The model readers apply nothing: a HEIF `irot`, an EXIF Orientation, or both, and the raster
-`image_io.open_display_bgr` hands back is the stored one every time.
+`image_io.open_display_bgr` hands back is the stored one every time — for an AVIF, which Pillow
+reads unturned, and for a HEIC, which pi-heif turns and image_io turns back.
 
 This is the fact the display-frame convention (docs/api.md §3.3) rests on for the model ops:
 the caller states the turn owed and EMS applies only that, so a wrong or stale tag cannot make
@@ -87,4 +88,25 @@ def test_tiff_opens_as_stored_whatever_its_orientation(tmp_path, orientation):
     assert raster.shape[:2] == (HEIGHT, WIDTH)
     # The red corner is still top left (BGR).
     blue, green, red = raster[2, 2]
+    assert red > 200 and green < 50 and blue < 50
+
+
+@pytest.mark.skipif(not shutil.which("exiftool"), reason="needs exiftool")
+def test_heic_opens_as_stored_though_libheif_turns_it():
+    # A 96x64 HEIC with a red top-left corner and an `irot` of 270, as an iPhone writes them:
+    # pi-heif decodes it turned (64x96, the corner top right), and image_io turns it back.
+    pytest.importorskip("pi_heif")
+    import image_io
+
+    path = os.path.join(HERE, "data", "irot.heic")
+
+    stored = image_io.open_display(path, 0, False)
+    assert stored.size == (WIDTH, HEIGHT)
+    red, green, blue = stored.getpixel((2, 2))
+    assert red > 200 and green < 50 and blue < 50
+
+    # The node's angle, the `irot` itself, gives the frame every viewer shows.
+    shown = image_io.open_display(path, 270, False)
+    assert shown.size == (HEIGHT, WIDTH)
+    red, green, blue = shown.getpixel((HEIGHT - 3, 2))
     assert red > 200 and green < 50 and blue < 50

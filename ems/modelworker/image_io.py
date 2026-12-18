@@ -26,18 +26,17 @@ too, and one it opens is a RAW; LibRaw refuses a plain TIFF in a few millisecond
     tagged `Rotate 270 CW` opens landscape.
   - **TIFF comes back unrotated, by undoing PIL.** PIL turns a TIFF by its EXIF Orientation as
     it loads and drops the tag, so the tag is read before the load and the turn reversed after.
-  - **HEIF comes back rotated.** pi-heif *is* libheif, and it applies the container's
-    `irot`/`imir` on decode: a 4032x3024 file opens 3024x4032. It also rewrites the
-    EXIF orientation to 1 and keeps no record of what it did — there is no
-    `original_orientation`, and no option to turn the transform off.
+  - **HEIC comes back unrotated, by undoing pi-heif.** pi-heif *is* libheif, which turns the
+    picture by the container's `irot` as it decodes — an iPhone's 3088x2316 HEIC opens
+    2316x3088 — offers no option not to, and says nothing about the turn it made. So the `irot`
+    is read with exiftool (its `Rotation`, anticlockwise, as ems/tools/decode.py reads it for
+    ImageMagick) and the turn reversed after the load.
+  - **AVIF comes back unrotated.** Pillow reads AVIF itself, ahead of pi-heif, and leaves the
+    `irot` to the EXIF it reports.
 
-So HEIF arrives already in the display frame and everything else arrives in the stored frame.
-That difference is *not* resolved here, because it cannot be: pi-heif rewrites the EXIF
-orientation to 1 and keeps no record of what it applied, so the rotation it did is unrecoverable
-from this side. The caller passes a **residual** angle instead — what the display frame needs minus
-what the decoder already did, worked out where the file's own tag can still be read. In the
-ordinary case the two agree and the residual is zero; they differ exactly when someone
-has corrected a rotation by hand, and then the correction is what survives.
+So every format arrives in the stored frame, and the caller's angle — the file node's, the turn
+from the stored raster to the display frame — applies whole. An `imir` is not undone: libheif
+applies it as well, and no camera in the archive writes one.
 """
 
 import io
@@ -122,6 +121,9 @@ def open_rgb(path: str, min_side: int = 0):
         image = Image.open(path)
     except UnidentifiedImageError:
         return _open_raw(path)
+    if image.format == "HEIF":
+        turned = _heif_rotation(path)
+        return _unrotated(image.convert("RGB"), turned)
     if image.format == "TIFF":
         if _libraw_opens(path):
             image.close()
@@ -147,6 +149,31 @@ def _libraw_opens(path: str) -> bool:
         return False
 
 
+def _heif_rotation(path: str) -> int:
+    """The `irot` of a HEIF, in degrees anticlockwise: the turn libheif makes as it decodes. 0 when
+    exiftool reads none."""
+    import subprocess
+
+    try:
+        done = subprocess.run(["exiftool", "-s3", "-n", "-Rotation", path], capture_output=True, check=False, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return 0
+    try:
+        value = float(done.stdout.decode(errors="replace").strip())
+    except ValueError:
+        return 0
+    # exiftool 13 prints quarter turns (3), exiftool 12 degrees (270).
+    return _normalize_angle(value * 90 if 0 <= value <= 3 else value)
+
+
+def _unrotated(image, turned: int):
+    """`image` as stored, before its reader turned it `turned` degrees anticlockwise."""
+    from PIL import Image
+
+    method = {90: Image.Transpose.ROTATE_270, 180: Image.Transpose.ROTATE_180, 270: Image.Transpose.ROTATE_90}.get(turned)
+    return image.transpose(method) if method is not None else image
+
+
 def _untransposed(image, orientation):
     """`image` as stored, before PIL's TIFF reader turned it by `orientation`."""
     from PIL import Image
@@ -166,9 +193,8 @@ def _untransposed(image, orientation):
 def open_display(path: str, angle=0, mirror=False, min_side: int = 0):
     """A PIL RGB image in the *display* frame: rotated CCW by `angle`, then flopped.
 
-    `angle` is the **residual** the caller worked out — what the display frame needs minus whatever
-    the decoder already applied — so this can rotate unconditionally without asking what format it
-    just opened. For a HEIC that libheif already turned, the residual is normally zero.
+    `open_rgb` hands back the stored raster whatever the format, so `angle` is the file node's own:
+    the whole turn from the stored raster to the display frame.
     """
     from PIL import Image
 
