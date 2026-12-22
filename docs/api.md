@@ -1315,6 +1315,44 @@ nothing is drawn again or compressed anew. A page the PDF lacks is `invalid_requ
 is whole. Result: `{ "parts": [ { "path", "pages", "bytes" } ] }`; `meta.producer` is
 `pypdfium2/<version>`.
 
+### 4.21g `document.assemble` _(implemented, 0.6.8)_
+
+A PDF made of the pages named, of one PDF or several, in the order named: how pages are turned,
+removed, reordered and merged.
+
+```json
+{
+  "documents": [ { "file": {…} }, { "file": {…} } ],
+  "pages": [ { "document": 0, "page": 2, "turn": 90 }, { "document": 1, "page": 1 } ],
+  "output": { "path": "…/letter.pdf" }
+}
+```
+
+- `document` counts `documents` from 0 (0 when left out), `page` its pages from 1, and `turn` is 0, 90,
+  180 or 270 degrees clockwise, added to the turn the page has. A page may be named more than once.
+- The pages are copied as they are: nothing is drawn again or compressed anew, and nothing of a page
+  not named is in the new PDF. What belongs to a document rather than a page is not carried: its
+  bookmarks, its title and author, a form's fields.
+- At most 100 documents and 2000 pages. A page or a document there is not is `invalid_request`, as is
+  an `output` not named `.pdf`; anything but a PDF is `unsupported`, and one PDFium cannot open
+  `undecodable`. Runs in the `tools` lane.
+
+Result: `{ "path", "pages", "bytes" }`, published only once it is whole; `meta.producer` is
+`pypdfium2/<version>`.
+
+### 4.21h `document.thumbnails` _(implemented, 0.6.8)_
+
+A PDF's pages drawn small, on white, on one sheet, for showing them side by side:
+`{ "file": {…}, "tile": 240, "output": { "path": "…/pages.avif" } }`. Each page is fitted into `tile`
+pixels a side (32–480), and page `i`, from 0, lies at the top left of the sheet's tile
+`(i mod columns, i div columns)`; the sheet is at most 4096 px wide. The first 500 pages are drawn.
+The sheet is encoded as `image.renditions` encodes. Refusals as `document.assemble`'s; runs in the
+`tools` lane.
+
+Result: `{ "path", "width", "height", "bytes", "count", "tile": { "width", "height" }, "columns", "rows", "pages": [ { "width", "height" }, … ] }`:
+`count` the PDF's own pages, `pages` the size in pixels of each one drawn. `meta.producer` is
+`pypdfium2/<version>+magick/<version>`.
+
 ### 4.21a `ocr.read` _(implemented, 5.1)_
 
 The lines of text in a picture, for search by the words in it: `{ "file": {…}, "engine": "photo",
