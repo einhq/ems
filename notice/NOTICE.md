@@ -59,6 +59,10 @@ The licence's text is Apache-2.0, beside this file.
 - SCUNet's weights scunet_color_15, scunet_color_25 and scunet_color_real_psnr, from
   https://github.com/cszn/KAIR/releases/tag/v1.0, in /opt/denoise; its network's code, from
   https://github.com/cszn/SCUNet, is in /opt/ems/ems/modelworker/scunet.py
+- DDColor's weights ddcolor_modelscope, https://huggingface.co/piddnad/ddcolor_modelscope, in
+  /opt/colorize; its network's code, from https://github.com/piddnad/DDColor and rewritten as one
+  file, is in /opt/ems/ems/modelworker/ddcolor.py. It adapts DETR and fastai, under Apache-2.0,
+  and ConvNeXt, Mask2Former and DeOldify, under the MIT licence
 - Samsung AI Center's big-lama, https://github.com/advimman/lama, as IOPaint exports it to
   TorchScript, https://github.com/Sanster/models/releases/tag/add_big_lama, in /opt/inpaint; the
   export states no licence of its own

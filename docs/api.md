@@ -2,9 +2,9 @@
 
 EMS (EiN Media Service) is a stateless service that answers questions about media bytes and
 produces media bytes: probing, renditions, transcodes, web pages rendered into live video, fingerprints, face detection, speech,
-image-text embeddings, text embeddings, document text extraction, faded colours restored, inpainting and the defects it fills, denoising, deblurring, face restoration, and one picture's metadata copied onto another. It owns the tools (ffmpeg,
+image-text embeddings, text embeddings, document text extraction, faded colours restored, inpainting and the defects it fills, denoising, deblurring, colourizing, and one picture's metadata copied onto another. It owns the tools (ffmpeg,
 ImageMagick, exiftool, chromaprint, OpenCV, Chromium) and the models (SigLIP2, RetinaFace and TransFace, a text
-embedder (bge-m3), PP-OCRv6, whisper, NeMo diarization and voiceprints, LR-ASD, LaMa, the scratch detector of Bringing Old Photos Back to Life, SCUNet, Restormer) so that a caller never
+embedder (bge-m3), PP-OCRv6, whisper, NeMo diarization and voiceprints, LR-ASD, LaMa, the scratch detector of Bringing Old Photos Back to Life, SCUNet, Restormer, DDColor) so that a caller never
 depends on which tool or model answers.
 
 This document is the contract. It is written to stand on its own: a caller with a directory of
@@ -586,7 +586,8 @@ not touched.
 
 - The output is the file in its own format, its own tags replaced by the source's: EXIF, GPS, XMP,
   IPTC, a maker note and the colour profile, each in its own group where the format holds it
-  (exiftool's `-tagsFromFile -all:all`). Left out are the tags that describe the source's own
+  (exiftool's `-tagsFromFile -all:all`). A grey profile is not put on a picture in colour, such as
+  a colourized one (_0.6.9_). Left out are the tags that describe the source's own
   layout (sizes, offsets, compression), its embedded thumbnail and preview, which show it as it
   was, its XMP `InstanceID`, since the output is another instance, and its orientation.
 - The orientation is the file's: its `angle` and `mirror` are written as the EXIF `Orientation`
@@ -698,6 +699,36 @@ A picture with its blur taken out: a photograph out of focus, or blurred by a ca
 Result: `{ "path", "width", "height", "channels", "depth", "bytes" }`. `meta.producer` is
 `restormer-` and the weights' name, `restormer-single_image_defocus_deblurring` or
 `restormer-motion_deblurring`.
+
+### 4.3i `image.colorize` _(implemented, 0.6.9)_
+
+A black-and-white picture in colour. **The colours are guessed**: they are likely ones, not the
+ones that were there, and a caller says so beside the picture.
+
+```json
+{
+  "file": { "path": "…/portrait.tif", "angle": 90 },
+  "strength": 1,
+  "output": { "path": "…/coloured.tif", "format": "tiff" }
+}
+```
+
+- The colourizer is DDColor, model family `colorize`, with its authors' weights
+  `ddcolor_modelscope`. It is shown the picture's lightness shrunk to 512 × 512 pixels and answers
+  colours alone, which are stretched back over the picture. The picture's own lightness (CIELAB's L)
+  is kept at full size, so no edge, face or grain is redrawn.
+- The colours the picture has are left behind: a sepia print loses its tone. `strength` (0–1,
+  default 1) blends the two: 0 is the picture as it was, 0.5 paler colours for a grey one.
+- The output keeps the file's bit depth (8 or 16 bits) and its alpha, and is RGB for a grey file.
+  It carries no metadata and no colour profile, as `image.inpaint`'s. Output formats `png` (the
+  default) and `tiff`, lossless, so `quality` is refused. The picture is read and
+  written as stored: `angle` only says which way is up, as the model is shown it, since what is sky
+  and what is grass depends on it, and `mirror` is refused. A file OpenCV has no reader for, or of floats, is `unsupported`; one neither OpenCV nor ImageMagick
+  can decode `undecodable`.
+- _long_ for a large picture: it streams `fraction` by the rows done.
+
+Result: `{ "path", "width", "height", "channels", "depth", "bytes" }`. `meta.producer` is the
+weights' name, `ddcolor_modelscope`.
 
 ### 4.4 `video.frames` _(implemented)_
 
@@ -1935,7 +1966,7 @@ PDF's pages (`EMS_OCR_DPI`, `EMS_OCR_MIN_PAGE_CHARS`, `EMS_OCR_MAX_PAGES`), and 
 biased towards the languages the archive holds; `ems/modelworker/model_registry.py` has the
 reasoning), `EMS_MODEL_PINNED`, `EMS_MODEL_IDLE_EVICT`, `EMS_ROOM_IDLE` (how long a family may sit
 idle before it is unloaded to make room for another on the card; 30), `EMS_MODEL_MAX_RSS`, `EMS_TITANET_DEVICE`,
-`EMS_IMAGE_EMBED_MODEL` / `EMS_IMAGE_EMBED_DEVICE` / `EMS_IMAGE_EMBED_GPU_MEM_MB` (`vision.embed`), `EMS_IMAGE_EMBED_TEXT_DEVICE` (`vision.embed_text`; `cpu` by default, ~0.3 s a query, so the card keeps room for the batch families), `EMS_COPY_DETECT_DEVICE` (`fingerprint.compute`'s `sscd-*` kinds; `auto`), `EMS_TRANSNET_DEVICE` (`video.shots`; `auto`), `EMS_INPAINT_DEVICE` (`image.inpaint`'s `lama`; `auto`), `EMS_DEFECTS_DEVICE` (`image.defects`; `auto`), `EMS_DENOISE_DEVICE` (`image.denoise`; `auto`), `EMS_DEBLUR_DEVICE` (`image.deblur`; `auto`), `EMS_OCR_DEVICE` / `EMS_OCR_PHOTO_TIER` (`medium`; `small` is baked too) / `EMS_OCR_HAND_ROOT` (the handwriting recogniser's directory) / `EMS_HTR_ROOT` / `EMS_HTR_DEVICE` (the transcriber's; `auto`) / `EMS_HTR_EN_ROOT` / `EMS_HTR_EN_DEVICE` (the English transcriber's; `auto`) / `EMS_OCR_LANGUAGE_MIN_LETTERS` / `EMS_OCR_LANGUAGE_MIN_CONFIDENCE` / `EMS_OCR_MIN_LINE_SCORE` / `EMS_OCR_MAX_SIDE` (1600: the longest side the detector sees, whose arena grows with the area) / `EMS_OCR_GPU_MEM_MB` (2048 per session) (`ocr.read`; `auto`), `EMS_TEXT_EMBED_DEVICE` / `EMS_TEXT_EMBED_QUERY_DEVICE` / `EMS_TEXT_EMBED_MAX_TOKENS` (`text.embed`; documents on the card, queries on the CPU by default), …
+`EMS_IMAGE_EMBED_MODEL` / `EMS_IMAGE_EMBED_DEVICE` / `EMS_IMAGE_EMBED_GPU_MEM_MB` (`vision.embed`), `EMS_IMAGE_EMBED_TEXT_DEVICE` (`vision.embed_text`; `cpu` by default, ~0.3 s a query, so the card keeps room for the batch families), `EMS_COPY_DETECT_DEVICE` (`fingerprint.compute`'s `sscd-*` kinds; `auto`), `EMS_TRANSNET_DEVICE` (`video.shots`; `auto`), `EMS_INPAINT_DEVICE` (`image.inpaint`'s `lama`; `auto`), `EMS_DEFECTS_DEVICE` (`image.defects`; `auto`), `EMS_DENOISE_DEVICE` (`image.denoise`; `auto`), `EMS_DEBLUR_DEVICE` (`image.deblur`; `auto`), `EMS_COLORIZE_DEVICE` (`image.colorize`; `auto`), `EMS_OCR_DEVICE` / `EMS_OCR_PHOTO_TIER` (`medium`; `small` is baked too) / `EMS_OCR_HAND_ROOT` (the handwriting recogniser's directory) / `EMS_HTR_ROOT` / `EMS_HTR_DEVICE` (the transcriber's; `auto`) / `EMS_HTR_EN_ROOT` / `EMS_HTR_EN_DEVICE` (the English transcriber's; `auto`) / `EMS_OCR_LANGUAGE_MIN_LETTERS` / `EMS_OCR_LANGUAGE_MIN_CONFIDENCE` / `EMS_OCR_MIN_LINE_SCORE` / `EMS_OCR_MAX_SIDE` (1600: the longest side the detector sees, whose arena grows with the area) / `EMS_OCR_GPU_MEM_MB` (2048 per session) (`ocr.read`; `auto`), `EMS_TEXT_EMBED_DEVICE` / `EMS_TEXT_EMBED_QUERY_DEVICE` / `EMS_TEXT_EMBED_MAX_TOKENS` (`text.embed`; documents on the card, queries on the CPU by default), …
 Changing any of them is a restart.
 
 Search queries have a model worker of their own, `EMS_QUERY_WORKER` (on by default; `0` keeps

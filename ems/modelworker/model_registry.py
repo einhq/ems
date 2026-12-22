@@ -363,6 +363,13 @@ DEBLUR_WEIGHTS = {"focus": "single_image_defocus_deblurring", "motion": "motion_
 # 26 M parameters over tiles of 384 px (deblur.TILE): 1.75 GB reserved at most on fry (2026-11-14).
 DEBLUR_MIN_FREE_MB = float(os.environ.get('CFG_DEBLUR_MIN_FREE_MB', '2000'))
 
+# The colourizer (`image.colorize`, see colorize.py): DDColor, its authors' weights baked at a pinned
+# commit; the file's name is the producer. auto = the card when it has room; float32 either way.
+COLORIZE_MODEL = 'ddcolor_modelscope'
+COLORIZE_ROOT = os.environ.get('CFG_COLORIZE_ROOT', '/opt/colorize')
+COLORIZE_DEVICE = os.environ.get('CFG_COLORIZE_DEVICE', 'auto')
+COLORIZE_MIN_FREE_MB = float(os.environ.get('CFG_COLORIZE_MIN_FREE_MB', '2500'))
+
 # The text reader (`ocr.read`, see text_reader.py): PP-OCRv6 det + rec through RapidOCR, ONNX files
 # baked at pinned sha256s under OCR_ROOT. The tier is the producer, so changing it changes what
 # every stored reading is named. auto = the card when it has room; float32 either way.
@@ -1068,6 +1075,11 @@ def catalog() -> dict[str, dict]:
             "purpose": "Takes out the blur of a photo out of focus or shaken, for a sharper copy beside the original.",
             "ops": ["image.deblur"],
         },
+        "colorize": {
+            "model": COLORIZE_MODEL, "device": COLORIZE_DEVICE,
+            "purpose": "Guesses the colours of a black-and-white photo, for a coloured copy beside the original.",
+            "ops": ["image.colorize"],
+        },
         "transnet": {
             "model": "transnetv2", "device": TRANSNET_DEVICE,
             "purpose": "Shot boundaries: where a film or a tape cuts from one shot to the next, for a video's chapters.",
@@ -1279,6 +1291,7 @@ CARD_NEED_MB = {
     "defects": DEFECTS_MIN_FREE_MB,
     "denoise": DENOISE_MIN_FREE_MB,
     "deblur": DEBLUR_MIN_FREE_MB,
+    "colorize": COLORIZE_MIN_FREE_MB,
     "ocr": OCR_MIN_FREE_MB,
     "htr": HTR_MIN_FREE_MB,
     "htr-en": HTR_EN_MIN_FREE_MB,
@@ -1674,6 +1687,19 @@ def deblurrer(device: str, blur: str):
         return Deblurrer(os.path.join(DEBLUR_ROOT, f"{name}.pth"), device)
 
     return _get(key, load)
+
+
+def colorize_device() -> str:
+    return place("colorize", COLORIZE_DEVICE)
+
+
+def colorizer(device: str):
+    """DDColor (colorize.Colorizer)."""
+    def load():
+        from colorize import Colorizer
+        return Colorizer(os.path.join(COLORIZE_ROOT, f"{COLORIZE_MODEL}.bin"), device)
+
+    return _get(f"colorize:{device}:{COLORIZE_MODEL}", load)
 
 
 def transnet_device() -> str:

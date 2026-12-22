@@ -72,6 +72,7 @@ OP_FAMILIES = {
     "image.damage": "defects",
     "image.denoise": "denoise",
     "image.deblur": "deblur",
+    "image.colorize": "colorize",
     "ocr.read": "ocr",
 }
 

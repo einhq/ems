@@ -347,6 +347,29 @@ def main() -> int:
             if after > before * 0.9:
                 raise RuntimeError(f'{name}: the blur was not lessened ({before:.1f} -> {after:.1f})')
 
+    @check('DDColor colourizer (card against CPU)')
+    def _colorize():
+        import os
+        import sys
+
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'ems', 'modelworker'))
+        import model_registry
+        from colorize import SIDE, Colorizer
+
+        path = os.path.join(model_registry.COLORIZE_ROOT, f'{model_registry.COLORIZE_MODEL}.bin')
+        # A landscape in greys: a bright sky over hills with a fine texture.
+        y, x = np.mgrid[0:SIDE, 0:SIDE].astype(np.float32) / SIDE
+        hills = y > 0.5 + 0.08 * np.sin(6 * x)
+        texture = np.random.default_rng(0).normal(0, 6, (SIDE, SIDE)).astype(np.float32)
+        light = np.where(hills, 40 + texture, 85 - 20 * y).astype(np.float32)
+        card, cpu = Colorizer(path, 'cuda').run(light), Colorizer(path, 'cpu').run(light)
+        apart, most = float(np.abs(card - cpu).max()), float(np.abs(card).max())
+        print(f'card/CPU largest difference {apart:.2f} | strongest colour {most:.1f} (of CIELAB a and b, some 100)')
+        if apart > 2:
+            raise RuntimeError(f'card and CPU disagree ({apart:.2f})')
+        if most < 5:
+            raise RuntimeError(f'the picture was given no colours ({most:.1f})')
+
     @check('TransNetV2 shot scores (card against CPU)')
     def _shots():
         import os

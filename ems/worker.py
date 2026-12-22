@@ -124,6 +124,7 @@ WORKER_OP_FAMILIES = {
     "detect_defects": "defects",
     "denoise": "denoise",
     "deblur": "deblur",
+    "colorize": "colorize",
     "read_text": "ocr",
 }
 

@@ -66,6 +66,14 @@ async def _exiftool(args: list[str], timeout: float) -> bytes:
     return done.stdout
 
 
+async def _grey_profile_on_colour(path: str, timeout: float) -> bool:
+    """Whether the picture is in colour and its profile a grey one, as a colourized picture's would be."""
+    read = json.loads(await _exiftool(["-j", "-n", "-ICC_Profile:ColorSpaceData", "-PNG:ColorType", "-IFD0:SamplesPerPixel", "-File:ColorComponents", path], timeout) or b"[{}]")[0]
+    # PNG's colour types 2, 3 and 6 are colour; elsewhere three samples a pixel or more are.
+    colour = read["ColorType"] in (2, 3, 6) if "ColorType" in read else max(read.get("SamplesPerPixel", 0), read.get("ColorComponents", 0)) >= 3
+    return colour and str(read.get("ColorSpaceData", "")).strip() == "GRAY"
+
+
 async def copy_tags(ctx: Context, req: CopyTagsRequest, progress: Progress) -> Outcome:
     if req.source.angle or req.source.mirror:
         raise invalid(f"{req.source.path}: the source's tags are copied, never turned: angle 0, no mirror")
@@ -101,6 +109,8 @@ async def copy_tags(ctx: Context, req: CopyTagsRequest, progress: Progress) -> O
                 written["XMP-iptcExt:DigitalSourceType"] = DIGITAL_SOURCE_TYPES + req.digital_source_type
             turn = ORIENTATION[(req.file.angle, req.file.mirror)]
             args = ["-overwrite_original", "-Orientation="]
+            if await _grey_profile_on_colour(temp, timeout):
+                args.append("-icc_profile=")
             if turn != 1:
                 args.append(f"-EXIF:Orientation#={turn}")
             if len(written) > 1:

@@ -30,6 +30,7 @@ LAMA = "lama"
 DEFECTS = "defects"
 DENOISE = "denoise"
 DEBLUR = "deblur"
+COLORIZE = "colorize"
 OCR = "ocr"
 HTR = "htr"
 TEXT_EMBED = "text-embed"
@@ -1477,6 +1478,56 @@ def deblur(path: str, out: str, blur: str = "focus", strength: float = 1.0, edge
         raise OSError(f"{out} could not be written")
     return {"model": registry.deblur_model(blur), "width": width, "height": height,
             "channels": 1 if grey else picture.shape[2], "depth": picture.dtype.itemsize * 8}
+
+
+def colorize(path: str, out: str, angle: int = 0, strength: float = 1.0, fmt: str = "png") -> dict:
+    """The picture at `path` (8 or 16 bits; grey, RGB or RGBA) in the colours DDColor guesses for it,
+    written to `out` as `fmt` (`png` or `tiff`) at its own depth, a grey one as RGB. Its lightness is
+    kept, and `strength` blends the colours with those it has (1 is all DDColor's), so a toned print
+    loses its tone. An alpha channel is kept as it is. `angle` is the turn, counter-clockwise, that
+    shows the picture upright, as DDColor is shown it; the output is as stored.
+    """
+    import cv2
+    import colorize as colorizing
+    import image_io
+    import numpy as np
+
+    # "could not load image" is how the front learns a picture is unsupported (worker.classify).
+    if not cv2.haveImageReader(path):
+        raise RuntimeError(f"could not load image: OpenCV has no reader for {os.path.basename(path)}")
+    picture = image_io.read_stored(path)
+    if picture is None:
+        raise Undecodable(f"{os.path.basename(path)} cannot be decoded")
+    if picture.dtype not in (np.uint8, np.uint16):
+        raise RuntimeError(f"could not load image: {picture.dtype} samples; only 8 and 16 bits are colourized")
+    if picture.ndim == 2:
+        picture = cv2.cvtColor(picture, cv2.COLOR_GRAY2BGR)
+    top = float(np.iinfo(picture.dtype).max)
+    height, width = picture.shape[:2]
+
+    def as_rgb(part):
+        return cv2.cvtColor(part[:, :, :3], cv2.COLOR_BGR2RGB).astype(np.float32) / top
+
+    side = colorizing.SIDE
+    turns = angle // 90
+    light = np.rot90(colorizing.lightness(as_rgb(cv2.resize(picture, (side, side), interpolation=cv2.INTER_AREA))), turns).copy()
+
+    def run():
+        return registry.colorizer(registry.colorize_device()).run(light)
+
+    with registry.family_lock(COLORIZE):
+        found = registry.run_on_model_thread(COLORIZE, run)
+    ab = cv2.resize(np.rot90(found, -turns).copy(), (width, height), interpolation=cv2.INTER_LINEAR)
+    for y in range(0, height, colorizing.BAND):
+        band = picture[y : y + colorizing.BAND]
+        rgb = colorizing.coloured(as_rgb(band), ab[y : y + colorizing.BAND], strength)
+        band[:, :, :3] = cv2.cvtColor(np.rint(rgb * top).astype(picture.dtype), cv2.COLOR_RGB2BGR)
+        registry.report_progress(min(1.0, (y + colorizing.BAND) / height))
+    params = [cv2.IMWRITE_TIFF_COMPRESSION, cv2.IMWRITE_TIFF_COMPRESSION_ADOBE_DEFLATE, cv2.IMWRITE_TIFF_PREDICTOR, cv2.IMWRITE_TIFF_PREDICTOR_HORIZONTAL] if fmt == "tiff" else []
+    if not cv2.imwrite(out, picture, params):
+        raise OSError(f"{out} could not be written")
+    return {"model": registry.COLORIZE_MODEL, "width": width, "height": height,
+            "channels": picture.shape[2], "depth": picture.dtype.itemsize * 8}
 
 
 def shot_boundaries(path: str, times: list[float], duration: float, *, threshold: float, nms: float, merge: float, min_shot: float, min_change: float, leader: bool = True, debug: bool = False) -> dict:

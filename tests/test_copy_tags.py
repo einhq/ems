@@ -126,3 +126,28 @@ async def test_refusals(client, dirs, change):
         body[key] = {**body[key], **value} if isinstance(value, dict) else value
     r = await client.post("/v0/image/copy_tags", json=body)
     assert r.status_code in (400, 422), r.text
+
+
+@pytest.mark.parametrize("ext", ["png", "tif"])
+@pytest.mark.parametrize("colour", [True, False])
+async def test_a_grey_profile_is_put_on_a_grey_copy_and_not_on_one_in_colour(client, dirs, ext, colour):
+    ro, rw = dirs
+    source = ro / "print.jpg"
+    subprocess.run(["convert", "-size", "64x48", "gradient:black-white", "-colorspace", "Gray", str(source)], check=True)
+    # A profile of a header that says its colours are grey, and one tag, its copyright.
+    header = bytearray(128)
+    header[12:24] = b"mntrGRAYXYZ "
+    header[36:40] = b"acsp"
+    words = b"text\0\0\0\0none\0\0\0\0"
+    profile = bytes(header) + (1).to_bytes(4, "big") + b"cprt" + (144).to_bytes(4, "big") + len(words).to_bytes(4, "big") + words
+    (ro / "grey.icc").write_bytes(len(profile).to_bytes(4, "big") + profile[4:])
+    exiftool("-overwrite_original", "-XMP-dc:Description=A sailboat", f"-ICC_Profile<={ro / 'grey.icc'}", str(source))
+    file = ro / f"copy.{ext}"
+    made = ["-size", "64x48", "gradient:red-blue"] if colour else [str(source), "-strip"]
+    subprocess.run(["convert", *made, str(file)], check=True)
+    out = rw / f"tagged.{ext}"
+    r = await client.post("/v0/image/copy_tags", json={"file": {"path": str(file)}, "source": {"path": str(source)}, "output": {"path": str(out)}})
+    assert r.status_code == 200, r.text
+    got = tags(out)
+    assert got["XMP-dc:Description"] == "A sailboat"
+    assert ("ICC-header:ColorSpaceData" in got) is not colour

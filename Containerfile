@@ -456,6 +456,15 @@ RUN mkdir -p /opt/deblur \
     done
 ENV CFG_DEBLUR_ROOT=/opt/deblur
 
+# The colourizer (image.colorize, ems/modelworker/colorize.py): DDColor (Apache-2.0), its authors'
+# weights ddcolor_modelscope from Hugging Face at a pinned commit, checked against its sha256. ~912 MB.
+ARG COLORIZE_REVISION=060f67494e31883a4b13cb27f889f3154847ada4
+RUN mkdir -p /opt/colorize \
+    && curl -fsSL -o /opt/colorize/ddcolor_modelscope.bin \
+        "https://huggingface.co/piddnad/ddcolor_modelscope/resolve/${COLORIZE_REVISION}/pytorch_model.bin" \
+    && echo "d81711971ec59200da26d5e8a1afae8dd3778d495ea8ad7a7dadc769f403f7e7  /opt/colorize/ddcolor_modelscope.bin" | sha256sum -c -
+ENV CFG_COLORIZE_ROOT=/opt/colorize
+
 # The second speech detector in front of whisper (inference_ops.speech_chunks): FireRedVAD's AED
 # model (Apache-2.0, Xiaohongshu's FireRed team), which scores speech, singing and music. The
 # package without its declared dependencies: it needs kaldiio and kaldi-native-fbank beside the

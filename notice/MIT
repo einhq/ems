@@ -2,6 +2,9 @@ MIT License
 
 Copyright (c) 2024 Yakhyokhuja Valikhujaev (RetinaFace, https://github.com/yakhyo/retinaface-pytorch)
 Copyright (c) 2022 Syed Waqas Zamir and contributors (Restormer, https://github.com/swz30/Restormer)
+Copyright (c) Meta Platforms, Inc. and affiliates (ConvNeXt, https://github.com/facebookresearch/ConvNeXt)
+Copyright (c) 2022 Meta, Inc. (Mask2Former, https://github.com/facebookresearch/Mask2Former)
+Copyright (c) 2018 Jason Antic (DeOldify, https://github.com/jantic/DeOldify)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
