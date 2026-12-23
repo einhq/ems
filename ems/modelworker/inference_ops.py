@@ -31,6 +31,7 @@ DEFECTS = "defects"
 DENOISE = "denoise"
 DEBLUR = "deblur"
 COLORIZE = "colorize"
+UPSCALE = "upscale"
 OCR = "ocr"
 HTR = "htr"
 TEXT_EMBED = "text-embed"
@@ -1528,6 +1529,60 @@ def colorize(path: str, out: str, angle: int = 0, strength: float = 1.0, fmt: st
         raise OSError(f"{out} could not be written")
     return {"model": registry.COLORIZE_MODEL, "width": width, "height": height,
             "channels": picture.shape[2], "depth": picture.dtype.itemsize * 8}
+
+
+def upscale(path: str, out: str, scale: int = 4, fmt: str = "png") -> dict:
+    """The picture at `path` (8 or 16 bits; grey, RGB or RGBA) `scale` (2 or 4) times as wide and high,
+    written to `out` as `fmt` (`png` or `tiff`) at its own depth and channels: RealESRNet's answer,
+    four times as large, averaged down for 2. An alpha channel is enlarged smoothly. A picture longer
+    than `upscale.MAX_SIDE` is refused.
+    """
+    import cv2
+    import image_io
+    import numpy as np
+    import upscale as upscaling
+
+    # "could not load image" is how the front learns a picture is unsupported (worker.classify).
+    if not cv2.haveImageReader(path):
+        raise RuntimeError(f"could not load image: OpenCV has no reader for {os.path.basename(path)}")
+    picture = image_io.read_stored(path)
+    if picture is None:
+        raise Undecodable(f"{os.path.basename(path)} cannot be decoded")
+    if picture.dtype not in (np.uint8, np.uint16):
+        raise RuntimeError(f"could not load image: {picture.dtype} samples; only 8 and 16 bits are enlarged")
+    top = float(np.iinfo(picture.dtype).max)
+    grey = picture.ndim == 2
+    height, width = picture.shape[:2]
+    if max(height, width) > upscaling.MAX_SIDE:
+        raise ValueError(f"{os.path.basename(path)} is {width} × {height}: only a picture of at most {upscaling.MAX_SIDE} pixels a side is enlarged")
+    result = np.empty((height * scale, width * scale, *picture.shape[2:]), picture.dtype)
+    boxes = list(upscaling.tiles(height, width))
+    for index, ((cy0, cy1, cx0, cx1), (y0, y1, x0, x1)) in enumerate(boxes):
+        shown = picture[y0:y1, x0:x1]
+        colour = shown if grey else shown[:, :, :3]
+        rgb = cv2.cvtColor(colour, cv2.COLOR_GRAY2RGB if grey else cv2.COLOR_BGR2RGB).astype(np.float32) / top
+
+        def run():
+            return registry.upscaler(registry.upscale_device()).run(rgb)
+
+        with registry.family_lock(UPSCALE):
+            found = registry.run_on_model_thread(UPSCALE, run)
+        core = found[(cy0 - y0) * upscaling.FACTOR : (cy1 - y0) * upscaling.FACTOR, (cx0 - x0) * upscaling.FACTOR : (cx1 - x0) * upscaling.FACTOR]
+        if scale != upscaling.FACTOR:
+            core = cv2.resize(core, ((cx1 - cx0) * scale, (cy1 - cy0) * scale), interpolation=cv2.INTER_AREA)
+        place = result[cy0 * scale : cy1 * scale, cx0 * scale : cx1 * scale]
+        if grey:
+            place[:] = np.rint(core.mean(axis=2) * top).astype(picture.dtype)
+        else:
+            place[:, :, :3] = np.rint(core[:, :, ::-1] * top).astype(picture.dtype)
+        registry.report_progress((index + 1) / len(boxes))
+    if not grey and picture.shape[2] == 4:
+        result[:, :, 3] = cv2.resize(picture[:, :, 3], (width * scale, height * scale), interpolation=cv2.INTER_LINEAR)
+    params = [cv2.IMWRITE_TIFF_COMPRESSION, cv2.IMWRITE_TIFF_COMPRESSION_ADOBE_DEFLATE, cv2.IMWRITE_TIFF_PREDICTOR, cv2.IMWRITE_TIFF_PREDICTOR_HORIZONTAL] if fmt == "tiff" else []
+    if not cv2.imwrite(out, result, params):
+        raise OSError(f"{out} could not be written")
+    return {"model": registry.UPSCALE_MODEL, "width": width * scale, "height": height * scale,
+            "channels": 1 if grey else picture.shape[2], "depth": picture.dtype.itemsize * 8}
 
 
 def shot_boundaries(path: str, times: list[float], duration: float, *, threshold: float, nms: float, merge: float, min_shot: float, min_change: float, leader: bool = True, debug: bool = False) -> dict:

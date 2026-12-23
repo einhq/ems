@@ -25,6 +25,24 @@ def test_filter_chains_fit_never_upscale_and_rotate_then_flop():
     assert encode.upload_filters(encode.Shape(width=640)) == "scale=w=min(iw\\,640):h=-2,format=yuv420p,hwupload_cuda"
 
 
+def test_noise_and_marked_frames_leave_the_cuda_chain_out():
+    shape = encode.Shape(width=640, deinterlace="auto", denoise=0.5)
+    assert encode.cpu_filters(shape) == "idet,yadif=deint=interlaced,nlmeans=s=3.5:p=5:r=7,scale=w=min(iw\\,640):h=-2"
+    assert encode.cuda_filters(shape) is None
+    assert encode.cuda_filters(encode.Shape(denoise=0.5)) is None and encode.cuda_filters(encode.Shape(deinterlace="auto")) is None
+
+
+def test_noise_is_taken_out_on_the_card_then_on_the_cpu():
+    shape = encode.Shape(denoise=1, angle=90)
+    stages = encode.cpu_decode_stages(shape, "av1_nvenc", ["gpu"], ["cpu"])
+    assert [stage.name for stage in stages] == ["av1_nvenc/opencl", "av1_nvenc/upload", "libsvtav1"]
+    assert "nlmeans_opencl=s=6:p=5:r=7" in stages[0].before and stages[0].device and not stages[1].device
+    assert stages[1].before == ["nlmeans=s=6:p=5:r=7"] and stages[1].after == ["transpose=2", "format=yuv420p", "hwupload_cuda"]
+    assert stages[2].after == ["transpose=2"] and stages[2].encode == ["cpu"]
+    assert [stage.name for stage in encode.cpu_decode_stages(encode.Shape(), "av1_nvenc", [], [])] == ["av1_nvenc/upload", "libsvtav1"]
+    assert [stage.name for stage in encode.cpu_decode_stages(shape, None, [], [])] == ["libsvtav1"]
+
+
 def test_encoder_arguments():
     assert encode.cpu_encode_args(32, 8) == ["-c:v", "libsvtav1", "-preset", "8", "-crf", "32", "-pix_fmt", "yuv420p"]
     assert encode.gpu_encode_args("av1_nvenc", 32, cq_offset=6, preset="p5") == ["-c:v", "av1_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "38"]

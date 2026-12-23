@@ -10,7 +10,7 @@ that yields (almost) nothing and reads it with the text reader, the model family
 read whole by the same reader, in the display frame the file reference names.
 
 The reader tells the language of each picture or page itself (`ocr.read`), so `languages` is accepted
-and changes nothing.
+and changes nothing. PDFium runs in ems.tools.pdf_pages.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+from collections.abc import AsyncIterator
 from typing import Literal
 
 from fastapi import APIRouter, Request
@@ -28,7 +29,7 @@ from ..errors import EmsError, TOOL_FAILED, UNSUPPORTED
 from ..schemas import FileRef, WithOptions
 from ..streaming import Outcome, Progress, run_op
 from ._models import call_on_pictures, mimetype_of, model_slot
-from .document_page import CONVERTED, convert
+from .document_page import CONVERTED, convert, pdf_step
 from .media import kind_of
 
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -39,12 +40,13 @@ OFFICE = frozenset({"application/msword", "application/rtf", "text/rtf"})
 OCR_DPI = int(os.environ.get("EMS_OCR_DPI", "200"))
 MIN_PAGE_TEXT_CHARS = int(os.environ.get("EMS_OCR_MIN_PAGE_CHARS", "32"))
 MAX_OCR_PAGES = int(os.environ.get("EMS_OCR_MAX_PAGES", "40"))
+# How many pages one process draws before they are read: each is a picture of megabytes in scratch.
+DRAWN_AT_ONCE = 8
 
 # Failures that are a property of the file, not of the run. Named by module.class so this
 # costs no imports; deliberately narrow — anything unrecognised stays transient and loud.
 PERMANENT_ERRORS = frozenset([
     "PIL.UnidentifiedImageError",
-    "pypdfium2._helpers.misc.PdfiumError",
     "zipfile.BadZipFile",
 ])
 
@@ -59,16 +61,20 @@ def is_permanent(exc: Exception) -> bool:
     return f"{type(exc).__module__}.{type(exc).__name__}" in PERMANENT_ERRORS
 
 
-def _render_png(page, path: str) -> None:
-    page.render(scale=OCR_DPI / 72).to_pil().save(path, "PNG")
-
-
-def _page_text(page) -> str:
-    textpage = page.get_textpage()
-    try:
-        return textpage.get_text_range().strip()
-    finally:
-        textpage.close()
+async def drawn_pages(ctx: Context, path: str, numbers: list[int], scratch: str) -> AsyncIterator[tuple[int, str | None, str | None]]:
+    """The PDF's pages `numbers`, from 1, each as a PNG at `OCR_DPI` in `scratch` that is there until
+    the next is asked for: `(number, picture, None)`, or `(number, None, why)` for one that will not draw.
+    They are drawn `DRAWN_AT_ONCE` at a time, as they are asked for."""
+    for start in range(0, len(numbers), DRAWN_AT_ONCE):
+        batch = numbers[start:start + DRAWN_AT_ONCE]
+        failed = (await pdf_step(ctx, "draw", [path, scratch], {"pages": batch, "dpi": OCR_DPI}))["failed"]
+        for number in batch:
+            if str(number) in failed:
+                yield number, None, failed[str(number)]
+                continue
+            picture = os.path.join(scratch, f"page-{number}.png")
+            yield number, picture, None
+            os.unlink(picture)
 
 
 class Reader:
@@ -86,52 +92,32 @@ class Reader:
         return str(raw.get("text") or "").strip()
 
 
-async def _ocr_page(page, number: int, reader: Reader, scratch: str) -> str:
-    """A page rasterized and read. A page the reader cannot open has no text; a reader that is
-    busy or down fails the request, so the document is not stored as empty."""
-    source = os.path.join(scratch, f"page-{number}.png")
+async def _read_page(picture: str, reader: Reader) -> str:
+    """A drawn page's text. A page the reader cannot open has none; a reader that is busy or down
+    fails the request, so the document is not stored as empty."""
     try:
-        await asyncio.to_thread(_render_png, page, source)
-    except Exception:  # noqa: BLE001 - a page that will not render has no text to read
-        return ""
-    try:
-        return await reader.read(source, "image/png", 0, False)
+        return await reader.read(picture, "image/png", 0, False)
     except EmsError as exc:
         if exc.permanent:
             return ""
         raise
-    finally:
-        try:
-            os.unlink(source)
-        except OSError:
-            pass
 
 
-async def extract_pdf(path: str, ocr: str, reader: Reader, scratch: str) -> tuple[str, int, str]:
-    import pypdfium2
-
-    doc = await asyncio.to_thread(pypdfium2.PdfDocument, path)
-    pages = len(doc)
-    parts: list[str] = []
+async def extract_pdf(ctx: Context, path: str, ocr: str, reader: Reader, scratch: str) -> tuple[str, int, str]:
+    layer = (await pdf_step(ctx, "text", [path]))["pages"]
+    texts = ["" if ocr == "always" else page["text"] for page in layer]
+    wanted = [] if ocr == "never" else [number for number, text in enumerate(texts, 1) if ocr == "always" or len(text) < MIN_PAGE_TEXT_CHARS]
     ocr_pages = 0
-    try:
-        for number in range(pages):
-            page = doc[number]
-            try:
-                text = await asyncio.to_thread(_page_text, page) if ocr != "always" else ""
-                wants_ocr = ocr == "always" or (ocr == "auto" and len(text) < MIN_PAGE_TEXT_CHARS)
-                if wants_ocr and ocr_pages < MAX_OCR_PAGES:
-                    recognised = await _ocr_page(page, number, reader, scratch)
-                    if len(recognised) > len(text):
-                        text = recognised
-                        ocr_pages += 1
-            finally:
-                page.close()
-            if text:
-                parts.append(text)
-    finally:
-        doc.close()
-    return "\n\n".join(parts), pages, "ocr" if ocr_pages and ocr_pages * 2 >= max(1, pages) else "pdf-text"
+    async for number, picture, _ in drawn_pages(ctx, path, wanted, scratch):
+        # A page that will not draw has no text to read.
+        recognised = await _read_page(picture, reader) if picture else ""
+        if len(recognised) > len(texts[number - 1]):
+            texts[number - 1] = recognised
+            ocr_pages += 1
+            if ocr_pages >= MAX_OCR_PAGES:
+                break
+    pages = len(texts)
+    return "\n\n".join(text for text in texts if text), pages, "ocr" if ocr_pages and ocr_pages * 2 >= max(1, pages) else "pdf-text"
 
 
 def extract_docx(path: str) -> tuple[str, int, str]:
@@ -169,14 +155,14 @@ async def extract(ctx: Context, path: str, mimetype: str | None, ocr: str, reade
     """A document's text, its page count and how it was read. Pictures are not documents here:
     `run_extract` reads them before it takes a tools slot."""
     if mimetype == "application/pdf":
-        return await extract_pdf(path, ocr, reader, scratch)
+        return await extract_pdf(ctx, path, ocr, reader, scratch)
     if mimetype == DOCX:
         return await asyncio.to_thread(extract_docx, path)
     if mimetype == ODT:
         return await asyncio.to_thread(extract_odt, path)
     if mimetype in OFFICE:
         pdf = await convert(ctx, path, CONVERTED[mimetype], scratch)
-        return await extract_pdf(pdf, ocr, reader, scratch)
+        return await extract_pdf(ctx, pdf, ocr, reader, scratch)
     if mimetype and mimetype.startswith("text/"):
         return await asyncio.to_thread(extract_plaintext, path)
     raise EmsError(UNSUPPORTED, f"no text extractor for {mimetype or 'an unknown type'}")

@@ -3,18 +3,16 @@
 Each picture is straightened by the tool (ems.tools.page) on the CPU in the tool lane, in its
 display frame (`file.angle`, `file.mirror`), and becomes a page of the PDF as JPEG, as large as it
 prints at `PICTURE_DPI` pixels to the inch, or smaller when its longer side would be longer than
-A4's. The PDF holds the pages' pictures and no text; `document.searchable` lays it. It is published
-only once it is whole, through a private temporary file beside it.
+A4's. The PDF, written by ems.tools.pdf_pages, holds the pages' pictures and no text;
+`document.searchable` lays it. It is published only once it is whole, through a private temporary
+file beside it.
 """
 
 from __future__ import annotations
 
-import asyncio
-import io
 import os
 import secrets
 import shutil
-from importlib import metadata
 
 from fastapi import APIRouter, Request
 from pydantic import Field
@@ -26,7 +24,7 @@ from ..schemas import FileRef, OutputSpec, Strict, WithOptions
 from ..streaming import Outcome, Progress, run_op
 from ..tools import inpaint as inpaint_tool
 from ._models import mimetype_of
-from .document import is_permanent
+from .document_page import pdf_step
 from .document_searchable import PICTURE_DPI
 
 # The version of the tool's method, in meta.producer: raised whenever the same pictures would give
@@ -52,27 +50,6 @@ def page_size(px_width: int, px_height: int) -> tuple[float, float]:
     width, height = px_width * 72 / PICTURE_DPI, px_height * 72 / PICTURE_DPI
     shrink = min(1.0, LONGEST_SIDE / max(width, height))
     return width * shrink, height * shrink
-
-
-def write_pdf(pages: list[tuple[str, int, int]], out: str) -> None:
-    """A PDF of the JPEGs `pages` (path, width and height in pixels), one to a page, at `out`."""
-    import pypdfium2
-
-    doc = pypdfium2.PdfDocument.new()
-    try:
-        for jpeg, px_width, px_height in pages:
-            width, height = page_size(px_width, px_height)
-            page = doc.new_page(width, height)
-            image = pypdfium2.PdfImage.new(doc)
-            with open(jpeg, "rb") as handle:
-                image.load_jpeg(io.BytesIO(handle.read()), inline=True)
-            image.set_matrix(pypdfium2.PdfMatrix().scale(width, height))
-            page.insert_obj(image)
-            page.gen_content()
-            page.close()
-        doc.save(out)
-    finally:
-        doc.close()
 
 
 async def run_scan(ctx: Context, req: ScanRequest, progress: Progress) -> Outcome:
@@ -104,15 +81,11 @@ async def run_scan(ctx: Context, req: ScanRequest, progress: Progress) -> Outcom
                     raise EmsError(TOOL_FAILED, f"{file.path}: the page was straightened but no picture written")
                 opencv = str(answer.get("opencv", opencv))
                 found.append({key: answer[key] for key in ("corners", "turns", "skew", "width", "height")})
-                written.append((jpeg, int(answer["width"]), int(answer["height"])))
+                written.append((jpeg, page_size(int(answer["width"]), int(answer["height"]))))
             await progress.emit("write")
-            await asyncio.to_thread(write_pdf, written, temp)
+            bound = await pdf_step(ctx, "bind", [temp, *(jpeg for jpeg, _ in written)], {"pages": [[*size, []] for _, size in written]})
         size = os.path.getsize(temp)
         os.replace(temp, final)
-    except EmsError:
-        raise
-    except Exception as exc:  # noqa: BLE001 - classified below
-        raise EmsError(TOOL_FAILED, str(exc) or type(exc).__name__, permanent=is_permanent(exc)) from exc
     finally:
         try:
             os.remove(temp)
@@ -121,7 +94,7 @@ async def run_scan(ctx: Context, req: ScanRequest, progress: Progress) -> Outcom
         shutil.rmtree(scratch, ignore_errors=True)
     return Outcome(
         {"pages": found, "pdf": {"path": req.output.path, "bytes": size}},
-        producer=f"{METHOD}+opencv/{opencv}+pypdfium2/{metadata.version('pypdfium2')}",
+        producer=f"{METHOD}+opencv/{opencv}+pypdfium2/{bound['pdfium']}",
     )
 
 

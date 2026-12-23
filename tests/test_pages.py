@@ -21,7 +21,7 @@ import pytest
 
 from ems import pages
 from ems.errors import EmsError
-from ems.pages import Devtools, Mp4Splitter, PageSpec, Rendering, TsSplitter, decode_times, encoder_args, key_event, tracks
+from ems.pages import Devtools, Mp4Splitter, PageSpec, Rendering, TsSplitter, decode_times, encoder_args, grab_args, key_event, tracks
 
 DATA = os.path.join(os.path.dirname(__file__), "data")
 MP4 = open(os.path.join(DATA, "page.mp4"), "rb").read()
@@ -287,6 +287,11 @@ def test_the_encode_takes_the_picture_first_and_the_sound_as_aac_from_the_input_
     # The picture is the first track, from the second input: the sound is opened first.
     assert maps == ["1:v", "0:a"]
     assert args[args.index("-c:a") + 1] == "aac" and args[args.index("-ar") + 1] == "48000"
+
+
+def test_the_sound_is_opened_before_the_display():
+    args = grab_args(PageSpec(url="http://ein.test/", output=SPEC["output"]), "/run/pulse/native", ":7")
+    assert [args[n + 1] for n, arg in enumerate(args) if arg == "-i"] == ["page.monitor", ":7"]
 
 
 def test_a_key_is_named_as_the_dom_names_it():

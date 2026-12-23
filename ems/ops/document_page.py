@@ -1,6 +1,6 @@
 """`document.renditions` — a document's first page as picture renditions, and the document as PDF.
 
-A PDF's first page is rendered by PDFium; any other document — Word, old Word, RTF, OpenDocument,
+A PDF's first page is rendered by PDFium (ems.tools.pdf_pages); any other document — Word, old Word, RTF, OpenDocument,
 plain text — is converted to PDF by LibreOffice first, then rendered the same way. The page is
 rendered once, at the scale the largest target needs, and every target is cut from that picture as
 `image.renditions` cuts them. `pdf` asks for the converted PDF as well, which a viewer shows with a
@@ -16,7 +16,6 @@ import asyncio
 import os
 import secrets
 import shutil
-from importlib import metadata
 
 from fastapi import APIRouter, Request
 from pydantic import Field
@@ -26,6 +25,7 @@ from ..context import Context
 from ..errors import EmsError, TOOL_FAILED, UNDECODABLE, UNSUPPORTED, invalid
 from ..schemas import FileRef, OutputSpec, Strict, WithOptions
 from ..streaming import Outcome, Progress, run_op
+from ..tools import inpaint as inpaint_tool
 from ..tools.run import run, which
 from ..tools.versions import producer
 from .image import MAX_TARGETS, RenditionTarget, file_mimetype, render_targets
@@ -46,10 +46,6 @@ CONVERTED = {
 # A first page needs no more of a text file than this; a long log converted whole would take minutes.
 TEXT_HEAD_BYTES = 64 * 1024
 
-# The longest side the page is rendered at, whatever the targets ask: a poster-sized page at the
-# scale a 320 px cover crop needs of its short side would otherwise be tens of thousands of pixels.
-MAX_SIDE = 4096
-
 
 class PdfOutput(Strict):
     output: OutputSpec
@@ -62,19 +58,9 @@ class DocumentRenditionsRequest(WithOptions):
     pdf: PdfOutput | None = None
 
 
-def render_scale(page_width: float, page_height: float, targets: list[RenditionTarget]) -> float:
-    """The scale (pixels per point) the largest target needs of a page: a `contain` box its longer
-    fit, a `cover` or `fill` box its shorter one, bounded by `MAX_SIDE`. A target without a box
-    takes the page at 2x, 144 dpi."""
-    scale = 0.0
-    for target in targets:
-        box = target.box
-        if box is None or (box.width is None and box.height is None):
-            scale = max(scale, 2.0)
-            continue
-        ratios = [side / extent for side, extent in ((box.width, page_width), (box.height, page_height)) if side]
-        scale = max(scale, max(ratios) if target.fit != "contain" else min(ratios))
-    return min(scale, MAX_SIDE / max(page_width, page_height))
+async def pdf_step(ctx: Context, name: str, args: list[str], params: dict | None = None) -> dict:
+    """One step of ems.tools.pdf_pages, PDFium in a process of its own; what it answered."""
+    return await inpaint_tool.step(name, args, params or {}, timeout=ctx.settings.tool_stall_seconds, module="ems.tools.pdf_pages")
 
 
 def text_head(path: str, out: str) -> None:
@@ -119,33 +105,6 @@ async def convert(ctx: Context, path: str, extension: str, scratch: str) -> str:
     return converted
 
 
-def render_first_page(pdf: str, targets: list[RenditionTarget], out: str) -> tuple[int, float, float]:
-    """The first page of `pdf` as a PNG at the scale the targets need, on white, unless there are
-    none: the page count and the page's size in points."""
-    import pypdfium2
-
-    try:
-        doc = pypdfium2.PdfDocument(pdf)
-    except pypdfium2.PdfiumError as exc:
-        raise EmsError(UNDECODABLE, f"PDFium could not open the document: {exc}") from exc
-    try:
-        pages = len(doc)
-        if pages == 0:
-            raise EmsError(UNDECODABLE, "the document has no pages")
-        page = doc[0]
-        try:
-            width, height = page.get_size()
-            if width <= 0 or height <= 0:
-                raise EmsError(UNDECODABLE, "the first page has no size")
-            if targets:
-                page.render(scale=render_scale(width, height, targets), fill_color=(255, 255, 255, 255)).to_pil().save(out, "PNG")
-        finally:
-            page.close()
-    finally:
-        doc.close()
-    return pages, width, height
-
-
 async def document_renditions(ctx: Context, req: DocumentRenditionsRequest, progress: Progress) -> Outcome:
     path = remote.input(req.file.path)
     mimetype = await file_mimetype(ctx, path, req.file)
@@ -168,12 +127,13 @@ async def document_renditions(ctx: Context, req: DocumentRenditionsRequest, prog
                 source = await convert(ctx, path, CONVERTED[mimetype], scratch)
             await progress.emit("render")
             page_png = os.path.join(scratch, "page.png")
-            pages, width, height = await asyncio.to_thread(render_first_page, source, req.targets, page_png)
+            boxes = [[target.box and target.box.width, target.box and target.box.height, target.fit] for target in req.targets]
+            first = await pdf_step(ctx, "first", [source, page_png], {"targets": boxes})
             if pdf_temp:
                 await asyncio.to_thread(shutil.copyfile, source, pdf_temp)
             result = await render_targets(ctx, page_png, 0, False, req.targets) if req.targets else {"targets": []}
-            result["pages"] = pages
-            result["page"] = {"width": round(width, 2), "height": round(height, 2)}
+            result["pages"] = first["pages"]
+            result["page"] = {"width": round(first["width"], 2), "height": round(first["height"], 2)}
             if pdf_temp and pdf_final:
                 size = os.path.getsize(pdf_temp)
                 os.replace(pdf_temp, pdf_final)
@@ -185,7 +145,7 @@ async def document_renditions(ctx: Context, req: DocumentRenditionsRequest, prog
                 except FileNotFoundError:
                     pass
             shutil.rmtree(scratch, ignore_errors=True)
-    pdfium = f"pypdfium2/{metadata.version('pypdfium2')}"
+    pdfium = f"pypdfium2/{first['pdfium']}"
     tools = await producer("magick") if mimetype == PDF else await producer("soffice", "magick")
     return Outcome(result, producer=f"{pdfium}+{tools}")
 

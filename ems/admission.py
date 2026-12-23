@@ -73,6 +73,7 @@ OP_FAMILIES = {
     "image.denoise": "denoise",
     "image.deblur": "deblur",
     "image.colorize": "colorize",
+    "image.upscale": "upscale",
     "ocr.read": "ocr",
 }
 

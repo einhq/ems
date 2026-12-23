@@ -28,9 +28,13 @@ DIGITAL_SOURCE_TYPES = "http://cv.iptc.org/newscodes/digitalsourcetype/"
 ORIENTATION = {(0, False): 1, (90, False): 8, (180, False): 3, (270, False): 6, (0, True): 2, (90, True): 7, (180, True): 4, (270, True): 5}
 
 # The source's tags that are not the output's: its embedded small pictures, which show it as it
-# was, its orientation, which the file's turn replaces, and its instance id, since the output is
-# another instance. exiftool never copies the tags describing the source's own layout.
-LEFT_OUT = ["--Orientation", "--ThumbnailImage", "--PreviewImage", "--XMP-xmpMM:InstanceID"]
+# was, its orientation, which the file's turn replaces, its size in pixels, which an enlarged
+# output has not, and its instance id, since the output is another instance. exiftool never copies
+# the other tags describing the source's own layout.
+LEFT_OUT = [
+    "--Orientation", "--ThumbnailImage", "--PreviewImage", "--ExifImageWidth", "--ExifImageHeight",
+    "--XMP-tiff:ImageWidth", "--XMP-tiff:ImageHeight", "--XMP-xmpMM:InstanceID",
+]
 
 # One spelling a format: the output is written in the file's format, so its name ends the same.
 SAME_EXTENSION = {"jpeg": "jpg", "tiff": "tif"}

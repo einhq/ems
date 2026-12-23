@@ -110,7 +110,7 @@ against a real exiftool when one is installed.
 Implemented: the model primitives and composites, `media.probe`,
 `fingerprint.compute`, `document.extract`, a scan made a searchable PDF (`document.searchable`), photographed pages made one (`document.scan`), a batch scan's pages read and cut into its documents (`document.pages`, `document.split`), a PDF's pages shown and put together anew (`document.thumbnails`, `document.assemble`), the renditions (`image.renditions`,
 `video.poster`, `video.storyboard`, `audio.waveform`, a document's first page `document.renditions`), the shots (`video.shots`), the transcodes (`video.transcode`,
-`audio.transcode`), unfading (`image.unfade`), inpainting (`image.inpaint`), the defects it fills (`image.defects`), denoising (`image.denoise`), deblurring (`image.deblur`), colourizing (`image.colorize`), how damaged a picture is (`image.damage`) and a picture's metadata copied onto another (`image.copy_tags`). `docs/api.md` is the contract; `image.decode` and
+`audio.transcode`), unfading (`image.unfade`), inpainting (`image.inpaint`), the defects it fills (`image.defects`), denoising (`image.denoise`), deblurring (`image.deblur`), colourizing (`image.colorize`), enlarging a small picture (`image.upscale`), how damaged a picture is (`image.damage`) and a picture's metadata copied onto another (`image.copy_tags`). `docs/api.md` is the contract; `image.decode` and
 `audio.extract` are specified there and not yet needed by any caller.
 
 ## Known issues
@@ -120,4 +120,5 @@ Implemented: the model primitives and composites, `media.probe`,
   same two names as `--build-arg`, so the Makefile's values win and a repin made
   only in the Containerfile builds the old ffmpeg without a word (podman reuses
   the cached layer). Bump both together, and check `ffmpeg -version` inside the
-  container afterwards.
+  container afterwards, and `make gpu-check GPU_CHECK_ARGS='--only pages'`: a page is grabbed with
+  options no other tool uses, and a new ffmpeg may have dropped one.

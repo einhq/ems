@@ -8,23 +8,19 @@ import shutil
 import pytest
 
 from ems.ops import document_page
-from ems.ops.image import BoxSize, RenditionTarget
-from ems.schemas import OutputSpec
-from ems.tools import magick
-
-
-def target(width, height, fit="contain"):
-    return RenditionTarget(output=OutputSpec(path="/rw/x.avif"), box=BoxSize(width=width, height=height), fit=fit)
+from ems.tools import magick, pdf_pages
 
 
 def test_the_page_is_rendered_at_the_scale_the_largest_box_needs():
     a4 = (595.0, 842.0)
     # A contain box is filled by the page's longer fit: 1600 / 842.
-    assert document_page.render_scale(*a4, [target(512, 512), target(1600, 1600)]) == pytest.approx(1600 / 842)
+    assert pdf_pages.render_scale(*a4, [(512, 512, "contain"), (1600, 1600, "contain")]) == pytest.approx(1600 / 842)
     # A cover box needs its short side covered: 320 / 595.
-    assert document_page.render_scale(*a4, [target(320, 320, "cover")]) == pytest.approx(320 / 595)
+    assert pdf_pages.render_scale(*a4, [(320, 320, "cover")]) == pytest.approx(320 / 595)
     # A long strip never renders past MAX_SIDE.
-    assert document_page.render_scale(100.0, 10000.0, [target(320, 320, "cover")]) == pytest.approx(document_page.MAX_SIDE / 10000)
+    assert pdf_pages.render_scale(100.0, 10000.0, [(320, 320, "cover")]) == pytest.approx(pdf_pages.MAX_SIDE / 10000)
+    # A target without a box takes the page at 144 dpi.
+    assert pdf_pages.render_scale(*a4, [(None, None, "contain")]) == 2.0
 
 
 def test_a_text_head_is_utf8_or_else_windows_1252(tmp_path):

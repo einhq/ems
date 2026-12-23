@@ -42,6 +42,15 @@ The licence's text, with the copyright notice it asks to be kept, is MIT, beside
   motion_deblurring from its v1.0 release, in /opt/deblur; its network's code is in
   /opt/ems/ems/modelworker/restormer.py, with its authors' copyright notice
 
+## Under the BSD 3-Clause licence
+
+The licence's text, with the copyright notice it asks to be kept, is BSD-3-Clause, beside this file.
+
+- Real-ESRGAN's weights RealESRNet_x4plus, from its v0.1.1 release,
+  https://github.com/xinntao/Real-ESRGAN, in /opt/upscale; its network's code, from
+  https://github.com/XPixelGroup/BasicSR under Apache-2.0 and rewritten, is in
+  /opt/ems/ems/modelworker/rrdbnet.py
+
 ## Under Apache-2.0
 
 The licence's text is Apache-2.0, beside this file.

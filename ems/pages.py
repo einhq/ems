@@ -650,6 +650,18 @@ def _display_told(fd: int) -> bytes:
     return told
 
 
+def grab_args(spec: PageSpec, socket: str, display: str) -> list[str]:
+    """ffmpeg's input side: the page's sound (input 0) from the PulseAudio server at `socket`, and its
+    picture (input 1) from the X display `display`. The sound is opened first: PulseAudio takes
+    about two seconds to start recording, and a display grab opened before it starts that much ahead
+    of it, which ffmpeg then holds back to the sound and so grabs a frame or two a second
+    (ein/core#1428)."""
+    v = spec.video
+    return ["-f", "pulse", "-server", f"unix:{socket}", "-i", "page.monitor",
+            "-f", "x11grab", "-framerate", str(v.fps), "-video_size", f"{v.width}x{v.height}", "-draw_mouse", "0", "-i", display,
+            "-vf", "format=yuv420p"]
+
+
 def encoder_args(spec: PageSpec, encoder: str, ts_fd: int) -> list[str]:
     """ffmpeg's output side: the encode of the sound (input 0) and the picture (input 1), the
     fragmented MP4 to stdout and the MPEG-TS to `ts_fd`. The picture is the first track, which the
@@ -739,17 +751,11 @@ def renderer(memory_mb: int, encoders: Callable[[], Awaitable[set[str]]], scratc
             devtools = Devtools(await _pipe_reader(ours_in), writer)
             failures: list[str] = []
             for encoder in order:
-                # The sound is opened first: PulseAudio takes about two seconds to start recording,
-                # and a display grab opened before it starts that much ahead of it, which ffmpeg
-                # then holds back to the sound and so grabs a frame or two a second (ein/core#1428).
-                grab = ["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error",
-                        "-thread_queue_size", "1024", "-f", "pulse", "-server", f"unix:{socket}", "-i", "page.monitor",
-                        "-f", "x11grab", "-framerate", str(v.fps), "-video_size", f"{v.width}x{v.height}", "-draw_mouse", "0", "-i", display,
-                        "-vf", "format=yuv420p"]
                 ts_read, ts_write = os.pipe()
                 grabbed_from = time.monotonic()
                 process = await asyncio.create_subprocess_exec(
-                    *grab, *encoder_args(spec, encoder, ts_write), stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+                    "ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error", *grab_args(spec, socket, display),
+                    *encoder_args(spec, encoder, ts_write), stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE, pass_fds=(ts_write,), start_new_session=True)
                 os.close(ts_write)
                 ts = await _pipe_reader(ts_read)
@@ -764,7 +770,8 @@ def renderer(memory_mb: int, encoders: Callable[[], Awaitable[set[str]]], scratc
                     return rendering
                 errors = (await process.stderr.read()).decode(errors="replace").strip().splitlines()
                 await process.wait()
-                failures.append(f"{encoder}: {(errors[-1] if errors else f'exited {process.returncode}')[-200:]}")
+                # The first line says what went wrong; those after it, what that stopped.
+                failures.append(f"{encoder}: {(errors[0] if errors else f'exited {process.returncode}')[:300]}")
             raise EmsError(TOOL_FAILED, "no encoder could start the page's stream: " + " | ".join(failures))
         except BaseException:
             await Rendering(processes, {}, "", folder, devtools=devtools, proxy=proxy).stop()

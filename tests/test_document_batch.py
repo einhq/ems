@@ -81,6 +81,10 @@ async def test_a_page_the_pdf_lacks_or_what_is_no_pdf_is_refused(client, dirs):
     body = (await client.post("/v0/document/split", json={"file": {"path": str(ro / "run.pdf"), "mimetype": "application/pdf"}, "parts": parts})).json()
     assert body["ok"] is False and body["error"]["code"] == "invalid_request"
     assert not (rw / "one.pdf").exists() and not list(rw.glob(".ems-*"))
+    (ro / "broken.pdf").write_bytes(b"%PDF-1.4 not really")
+    parts = [{"pages": [1], "output": {"path": str(rw / "one.pdf")}}]
+    body = (await client.post("/v0/document/split", json={"file": {"path": str(ro / "broken.pdf"), "mimetype": "application/pdf"}, "parts": parts})).json()
+    assert body["ok"] is False and body["error"]["code"] == "undecodable" and body["error"]["permanent"]
     Image.fromarray(_letter()).save(str(ro / "page.jpg"))
     body = (await client.post("/v0/document/pages", json={"file": {"path": str(ro / "page.jpg"), "mimetype": "image/jpeg"}})).json()
     assert body["ok"] is False and body["error"]["code"] == "unsupported"

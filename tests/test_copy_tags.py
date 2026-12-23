@@ -30,6 +30,7 @@ def original(ro):
     exiftool(
         "-overwrite_original", "-DateTimeOriginal=1974:06:01 12:00:00", "-Make=Canon", "-Model=AE-1", "-Orientation#=6", "-XMP-tiff:Orientation#=6",
         "-GPSLatitude=59.3", "-GPSLatitudeRef=N", "-GPSLongitude=18.1", "-GPSLongitudeRef=E", "-XMP-dc:Description=A sailboat",
+        "-ExifImageWidth=64", "-ExifImageHeight=48", "-XMP-exif:ExifImageWidth=64", "-XMP-tiff:ImageWidth=64", "-XMP-tiff:ImageHeight=48",
         "-XMP-xmpMM:History={Action=created,When=2020:01:01 00:00:00,SoftwareAgent=Scanner 1.0}", "-XMP-xmpMM:InstanceID=xmp.iid:print",
         f"-ThumbnailImage<={ro / 'thumb.jpg'}", *([f"-ICC_Profile<={ICC}"] if os.path.exists(ICC) else []), str(path),
     )
@@ -75,6 +76,8 @@ async def test_the_copy_carries_the_originals_tags_its_own_turn_and_its_edits(cl
     # The file's turn, 90° counter-clockwise, written as its only orientation.
     assert got["IFD0:Orientation"] == 8 and "XMP-tiff:Orientation" not in got
     assert "IFD1:ThumbnailImage" not in got and "XMP-xmpMM:InstanceID" not in got
+    # The original's size in pixels, which a copy may not have.
+    assert not {"ExifIFD:ExifImageWidth", "ExifIFD:ExifImageHeight", "XMP-exif:ExifImageWidth", "XMP-tiff:ImageWidth", "XMP-tiff:ImageHeight"} & got.keys()
     assert [event["Action"] for event in got["XMP-xmpMM:History"]] == ["created", "edited"]
     assert got["XMP-xmpMM:History"][1]["SoftwareAgent"] == "unfade/1+opencv/4.10"
     assert got["XMP-xmpMM:History"][1]["Parameters"] == "image.unfade {clip: 0.5}"

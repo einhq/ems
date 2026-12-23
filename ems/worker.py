@@ -125,6 +125,7 @@ WORKER_OP_FAMILIES = {
     "denoise": "denoise",
     "deblur": "deblur",
     "colorize": "colorize",
+    "upscale": "upscale",
     "read_text": "ocr",
 }
 

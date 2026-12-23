@@ -368,7 +368,19 @@ DEBLUR_MIN_FREE_MB = float(os.environ.get('CFG_DEBLUR_MIN_FREE_MB', '2000'))
 COLORIZE_MODEL = 'ddcolor_modelscope'
 COLORIZE_ROOT = os.environ.get('CFG_COLORIZE_ROOT', '/opt/colorize')
 COLORIZE_DEVICE = os.environ.get('CFG_COLORIZE_DEVICE', 'auto')
-COLORIZE_MIN_FREE_MB = float(os.environ.get('CFG_COLORIZE_MIN_FREE_MB', '2500'))
+# 228 M parameters over one picture of 512 px a side (colorize.SIDE): 2.2 GB reserved at most on an
+# RTX 5060 Ti (2026-12-23).
+COLORIZE_MIN_FREE_MB = float(os.environ.get('CFG_COLORIZE_MIN_FREE_MB', '2300'))
+
+# The upscaler (`image.upscale`, see upscale.py): Real-ESRGAN's RealESRNet_x4plus, its authors' weights
+# baked at a pinned sha256; the file's name is the producer. auto = the card when it has room;
+# float32 either way.
+UPSCALE_MODEL = 'RealESRNet_x4plus'
+UPSCALE_ROOT = os.environ.get('CFG_UPSCALE_ROOT', '/opt/upscale')
+UPSCALE_DEVICE = os.environ.get('CFG_UPSCALE_DEVICE', 'auto')
+# 17 M parameters over tiles of 256 px (upscale.TILE): 3.0 GB reserved at most on an
+# RTX 5060 Ti (2026-12-22).
+UPSCALE_MIN_FREE_MB = float(os.environ.get('CFG_UPSCALE_MIN_FREE_MB', '3500'))
 
 # The text reader (`ocr.read`, see text_reader.py): PP-OCRv6 det + rec through RapidOCR, ONNX files
 # baked at pinned sha256s under OCR_ROOT. The tier is the producer, so changing it changes what
@@ -1080,6 +1092,11 @@ def catalog() -> dict[str, dict]:
             "purpose": "Guesses the colours of a black-and-white photo, for a coloured copy beside the original.",
             "ops": ["image.colorize"],
         },
+        "upscale": {
+            "model": UPSCALE_MODEL, "device": UPSCALE_DEVICE,
+            "purpose": "Enlarges a small print or an early digital photo, for a larger copy beside the original.",
+            "ops": ["image.upscale"],
+        },
         "transnet": {
             "model": "transnetv2", "device": TRANSNET_DEVICE,
             "purpose": "Shot boundaries: where a film or a tape cuts from one shot to the next, for a video's chapters.",
@@ -1292,6 +1309,7 @@ CARD_NEED_MB = {
     "denoise": DENOISE_MIN_FREE_MB,
     "deblur": DEBLUR_MIN_FREE_MB,
     "colorize": COLORIZE_MIN_FREE_MB,
+    "upscale": UPSCALE_MIN_FREE_MB,
     "ocr": OCR_MIN_FREE_MB,
     "htr": HTR_MIN_FREE_MB,
     "htr-en": HTR_EN_MIN_FREE_MB,
@@ -1700,6 +1718,19 @@ def colorizer(device: str):
         return Colorizer(os.path.join(COLORIZE_ROOT, f"{COLORIZE_MODEL}.bin"), device)
 
     return _get(f"colorize:{device}:{COLORIZE_MODEL}", load)
+
+
+def upscale_device() -> str:
+    return place("upscale", UPSCALE_DEVICE)
+
+
+def upscaler(device: str):
+    """RealESRNet (upscale.Upscaler)."""
+    def load():
+        from upscale import Upscaler
+        return Upscaler(os.path.join(UPSCALE_ROOT, f"{UPSCALE_MODEL}.pth"), device)
+
+    return _get(f"upscale:{device}:{UPSCALE_MODEL}", load)
 
 
 def transnet_device() -> str:

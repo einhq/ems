@@ -4,6 +4,9 @@ The video op runs the three-stage ladder and the windowed CPU encode `ems/tools/
 plans; the audio op keeps a rendition from carrying more than its source did. Both write
 through a private temporary file beside the output and rename it into place, so a caller
 never sees a partial rendition and a failed or refused encode leaves nothing behind.
+
+`video.steady` adds a pass before the encode, which measures the camera's motion, and puts
+`ems/tools/steady.py` between the decoder and the encoder, which takes it out (`Steadied`).
 """
 
 from __future__ import annotations
@@ -11,6 +14,7 @@ from __future__ import annotations
 import os
 import re
 import secrets
+from dataclasses import dataclass
 from typing import Literal
 
 from fastapi import APIRouter, Request
@@ -24,6 +28,7 @@ from ..streaming import Outcome, Progress, run_op
 from ..tools import encode
 from ..tools import ffmpeg as ffmpeg_tool
 from ..tools import ffprobe as ffprobe_tool
+from ..tools import steady as steady_tool
 from ..tools.run import require, run, run_streaming
 from ..tools.versions import producer
 
@@ -35,7 +40,9 @@ class VideoSpec(Strict):
     box: "BoxSize | None" = None
     quality: int = Field(default=32, ge=0, le=63)
     speed: int = Field(default=8, ge=0, le=13)
-    deinterlace: bool = False
+    deinterlace: bool | Literal["auto"] = False
+    denoise: float | None = Field(default=None, gt=0, le=1)
+    steady: bool = False
 
 
 class BoxSize(Strict):
@@ -118,6 +125,10 @@ def _common_args(audio: AudioSpec | None) -> list[str]:
     return [*_audio_args(audio), "-movflags", "+faststart", "-y", "-f", "mp4"]
 
 
+# Before every input: only the caller's angle turns pixels (ems.tools.encode).
+HEAD = ["-display_rotation", "0"]
+
+
 class Encoder:
     """One ffmpeg run with progress, killed with the request."""
 
@@ -128,6 +139,13 @@ class Encoder:
         self.timeout = ctx.settings.tool_stall_seconds
 
     async def run(self, args: list[str], *, phase: str, base: float = 0.0, span: float = 1.0):
+        return await self.run_tool(self.command(args), phase=phase, base=base, span=span)
+
+    def command(self, args: list[str]) -> list[str]:
+        return [require("ffmpeg"), "-hide_banner", "-nostats", "-progress", "pipe:1", *args]
+
+    async def run_tool(self, command: list[str], *, phase: str, base: float = 0.0, span: float = 1.0, cwd: str | None = None):
+        """Run `command`, which reports how far it is as ffmpeg's `-progress` does."""
         async def on_line(line: str) -> None:
             if line.startswith("out_time_us=") and self.total:
                 try:
@@ -136,7 +154,7 @@ class Encoder:
                     return
                 await self.progress.emit(phase, fraction=base + span * min(1.0, done / self.total))
 
-        return await run_streaming([require("ffmpeg"), "-hide_banner", "-nostats", "-progress", "pipe:1", *args], timeout=self.timeout, on_line=on_line)
+        return await run_streaming(command, timeout=self.timeout, on_line=on_line, cwd=cwd)
 
 
 async def _measure(ctx: Context, path: str) -> tuple[ffprobe_tool.Probe, float | None, tuple[int, int] | None, str | None]:
@@ -156,6 +174,108 @@ async def _measure(ctx: Context, path: str) -> tuple[ffprobe_tool.Probe, float |
     except ValueError:
         fps = None
     return probe, duration, fps, (str(video.get("codec_name")) if video.get("codec_name") else None)
+
+
+@dataclass(frozen=True)
+class Window:
+    """A stretch of the source one process decodes: the input's seek and the output's length."""
+
+    seek: list[str]
+    length: list[str]
+
+
+class Picture:
+    """How each window of the picture is encoded: by one ffmpeg."""
+
+    def __init__(self, enc: Encoder, src: str, probe: ffprobe_tool.Probe, windows: list[Window]):
+        self.enc = enc
+        self.src = src
+        self.probe = probe
+        self.windows = windows
+
+    async def prepare(self, shape: encode.Shape) -> None:
+        """What is done once, before any window is encoded."""
+
+    async def encode(self, stage: encode.Stage, index: int, audio: AudioSpec | None, tail: list[str], *, base: float = 0.0, span: float = 1.0):
+        """Encode window `index` by `stage`, with the sound `audio` asks for, `tail` ending in the output."""
+        window = self.windows[index]
+        chain = ",".join(stage.before + stage.after) or "null"
+        args = [*stage.device, *HEAD, *window.seek, *ffmpeg_tool.source(self.src), *_stream_maps(self.probe, audio), *window.length, "-vf", chain, *stage.encode, *tail]
+        return await self.enc.run(args, phase="encode", base=base, span=span)
+
+
+class Steadied(Picture):
+    """The same with the camera's shake taken out (ems.tools.steady): the motion measured over every
+    window first, then each window decoded by one ffmpeg, steadied, and encoded by another."""
+
+    def __init__(self, enc: Encoder, src: str, probe: ffprobe_tool.Probe, windows: list[Window], base: str, scratch: list[str]):
+        super().__init__(enc, src, probe, windows)
+        video = probe.first("video") or {}
+        self.size = (int(video.get("width") or 0), int(video.get("height") or 0))
+        self.rate = steady_rate(video)
+        if not all(self.size) or self.rate is None:
+            raise EmsError(REFUSED, "the picture's size or frame rate cannot be read, so it cannot be steadied", permanent=True)
+        self.sar = _ratio(video.get("sample_aspect_ratio"), ":") or (1, 1)
+        self.motion = steady_tool.motion_size(*self.size, self.sar[0] / self.sar[1])
+        self.keep = _raw_frame_filters(video, self.sar)
+        self.plan = f"{base}-steady.json"
+        self.job = f"{base}-job.json"
+        scratch += [self.plan, self.job]
+
+    def _decode(self, window: Window, device: tuple[str, ...], filters: list[str]) -> list[str]:
+        # A pipe of raw frames has no times, so both passes take the source at one constant rate.
+        chain = ",".join([*filters[:-1], f"fps={self.rate[0]}/{self.rate[1]}", filters[-1]])
+        return [require("ffmpeg"), "-v", "error", "-nostdin", *device, *HEAD, *window.seek, *ffmpeg_tool.source(self.src), *_stream_maps(self.probe, None), *window.length, "-vf", chain, "-f", "rawvideo", "pipe:1"]
+
+    async def prepare(self, shape: encode.Shape) -> None:
+        await self.enc.progress.emit("motion")
+        small = [*encode.deinterlace_filters(shape), f"scale={self.motion[0]}:{self.motion[1]}:flags=area,format=gray"]
+        job = steady_tool.plan_job(self.plan, [self._decode(window, (), small) for window in self.windows], self.motion, self.rate[0] / self.rate[1])
+        done = await self.enc.run_tool(steady_tool.command("plan", job, self.job), phase="motion", cwd=steady_tool.PACKAGE_ROOT)
+        if done.code != 0:
+            raise EmsError(TOOL_FAILED, f"measuring the camera's motion failed: {done.tail(2, 300)}")
+
+    async def encode(self, stage: encode.Stage, index: int, audio: AudioSpec | None, tail: list[str], *, base: float = 0.0, span: float = 1.0):
+        window = self.windows[index]
+        decode = self._decode(window, stage.device, [*stage.before, "format=yuv420p"])
+        frames = ["-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{self.size[0]}x{self.size[1]}", "-r", f"{self.rate[0]}/{self.rate[1]}", "-i", "pipe:0"]
+        maps = ["-map", "0:v:0"]
+        sound = self.probe.audio() if audio is not None else None
+        if sound is not None:
+            frames += [*window.seek, *ffmpeg_tool.source(self.src)]
+            maps += ["-map", f"1:{sound['index']}"]
+        encoder = self.enc.command([*frames, *maps, *window.length, "-vf", ",".join(self.keep + stage.after), *stage.encode, *tail])
+        job = steady_tool.apply_job(self.plan, index, decode, encoder, self.size, self.motion)
+        return await self.enc.run_tool(steady_tool.command("apply", job, self.job), phase="encode", base=base, span=span, cwd=steady_tool.PACKAGE_ROOT)
+
+
+def _ratio(value: object, separator: str) -> tuple[int, int] | None:
+    num, _, den = str(value or "").partition(separator)
+    try:
+        n, d = int(num), int(den)
+    except ValueError:
+        return None
+    return (n, d) if n > 0 and d > 0 else None
+
+
+# A frame rate above this is a container's clock rather than the picture's.
+MAX_RATE = 120
+
+
+def steady_rate(video: dict) -> tuple[int, int] | None:
+    """The constant rate a picture is steadied at: its own, or the average of one whose own is no rate."""
+    for key in ("r_frame_rate", "avg_frame_rate"):
+        rate = _ratio(video.get(key), "/")
+        if rate and rate[0] <= MAX_RATE * rate[1]:
+            return rate
+    return None
+
+
+def _raw_frame_filters(video: dict, sar: tuple[int, int]) -> list[str]:
+    """What raw frames lose on a pipe and the encoder is told again: the pixels' shape and what the colours mean."""
+    colours = {"range": "color_range", "color_primaries": "color_primaries", "color_trc": "color_transfer", "colorspace": "color_space"}
+    known = [f"{name}={video[key]}" for name, key in colours.items() if video.get(key) not in (None, "unknown", "reserved")]
+    return [f"setsar={sar[0]}/{sar[1]}"] + ([f"setparams={':'.join(known)}"] if known else [])
 
 
 def _describe_output(probe: ffprobe_tool.Probe, path: str, requested: str) -> dict:
@@ -211,6 +331,7 @@ async def transcode_video(ctx: Context, req: VideoTranscodeRequest, progress: Pr
         angle=req.file.angle,
         mirror=req.file.mirror,
         deinterlace=req.video.deinterlace,
+        denoise=req.video.denoise,
     )
     settings = ctx.settings
     budget = encode.Budget(settings.cpu_encode_max_mb, settings.cpu_encode_mb_per_1k_frames, settings.cpu_encode_max_segments)
@@ -229,10 +350,7 @@ async def transcode_video(ctx: Context, req: VideoTranscodeRequest, progress: Pr
             enc = Encoder(ctx, progress, total)
             encoder = await gpu_encoder(ctx)
             gpu_args = encode.gpu_encode_args(encoder, req.video.quality, cq_offset=settings.nvenc_cq_offset, preset=settings.nvenc_preset) if encoder else []
-            cpu_args = encode.cpu_encode_args(req.video.quality, req.video.speed)
-            cpu_chain = encode.cpu_filters(shape)
-            cuda_chain = encode.cuda_filters(shape)
-            head = ["-display_rotation", "0"]
+            cuda_chain = None if req.video.steady else encode.cuda_filters(shape)
             common = _common_args(req.audio)
             maps = _stream_maps(probe, req.audio)
             failures: list[str] = []
@@ -240,15 +358,15 @@ async def transcode_video(ctx: Context, req: VideoTranscodeRequest, progress: Pr
             # Stage one: everything in VRAM.
             if encoder and cuda_chain and source_codec not in encode.NVDEC_CANNOT_DECODE:
                 await progress.emit("encode", message="gpu")
-                done = await enc.run([*head, "-hwaccel", "cuda", "-hwaccel_output_format", "cuda", *_seek_args(clip), *ffmpeg_tool.source(src), *maps, *_clip_args(clip), "-vf", cuda_chain, *gpu_args, *common, temp], phase="encode")
+                done = await enc.run([*HEAD, "-hwaccel", "cuda", "-hwaccel_output_format", "cuda", *_seek_args(clip), *ffmpeg_tool.source(src), *maps, *_clip_args(clip), "-vf", cuda_chain, *gpu_args, *common, temp], phase="encode")
                 if done.code == 0:
                     ran = f"{encoder}/cuda"
                 else:
                     failures.append(f"gpu decode: {done.tail(2, 300)}")
 
             if not ran:
-                # Both remaining stages decode on the CPU, and the CPU decode is what accumulates —
-                # so the budget is projected once here and gates both of them.
+                # The remaining stages decode on the CPU, and the CPU decode is what accumulates —
+                # so the budget is projected once here and gates them all.
                 seconds = encode.seconds_to_decode(duration, start=clip.start if clip else 0.0, clip_seconds=clip_seconds)
                 if seconds is None or fps is None:
                     raise EmsError(REFUSED, f"cannot measure the source (duration={duration!r} fps={fps!r}), refusing a CPU decode", permanent=True)
@@ -257,28 +375,25 @@ async def transcode_video(ctx: Context, req: VideoTranscodeRequest, progress: Pr
                 if isinstance(plan, encode.Refusal):
                     raise EmsError(REFUSED, plan.reason, permanent=True)
 
-                upload_chain = encode.upload_filters(shape)
+                stages = encode.cpu_decode_stages(shape, encoder, gpu_args, encode.cpu_encode_args(req.video.quality, req.video.speed))
+                windows = _windows(plan, clip, seconds)
+                picture = Steadied(enc, src, probe, windows, temp[: -len(".mp4")], scratch) if req.video.steady else Picture(enc, src, probe, windows)
+                await picture.prepare(shape)
                 if plan.windows > 1:
                     await progress.emit("encode", message=f"{plan.windows} windows of {plan.window_seconds}s on the CPU")
-                    ran = await _encode_windows(enc, plan, src, temp, scratch, clip, seconds, cpu_chain, upload_chain, gpu_args, cpu_args, encoder, req.audio, probe, settings.tool_stall_seconds)
+                    ran = await _encode_windows(picture, stages, temp, scratch, clip, req.audio)
                 else:
-                    # Stage two: the CPU chain with the frames handed to VRAM at the end of it.
-                    if encoder:
-                        await progress.emit("encode", message="cpu decode, gpu encode")
-                        done = await enc.run([*head, *_seek_args(clip), *ffmpeg_tool.source(src), *maps, *_clip_args(clip), "-vf", upload_chain, *gpu_args, *common, temp], phase="encode")
+                    for stage in stages:
+                        await progress.emit("encode", message=stage.name)
+                        done = await picture.encode(stage, 0, req.audio, [*common, temp])
                         if done.code == 0:
-                            ran = f"{encoder}/upload"
-                        else:
-                            failures.append(f"{encoder}: {done.tail(2, 300)}")
-                    # Stage three: the whole job on the CPU.
-                    if not ran:
-                        await progress.emit("encode", message="cpu")
-                        done = await enc.run([*head, *_seek_args(clip), *ffmpeg_tool.source(src), *maps, *_clip_args(clip), "-vf", cpu_chain, *cpu_args, *common, temp], phase="encode")
-                        if done.code == 0:
-                            ran = encode.CPU_ENCODER
-                        else:
-                            failures.append(f"{encode.CPU_ENCODER}: {done.tail(2, 300)}")
-                            raise EmsError(TOOL_FAILED, "encoding failed: " + " | ".join(failures))
+                            ran = stage.name
+                            break
+                        failures.append(f"{stage.name}: {done.tail(2, 300)}")
+                    else:
+                        raise EmsError(TOOL_FAILED, "encoding failed: " + " | ".join(failures))
+                if req.video.steady:
+                    ran += f"+{steady_tool.METHOD}"
 
             if not os.path.isfile(temp) or os.path.getsize(temp) == 0:
                 raise EmsError(TOOL_FAILED, "ffmpeg exited 0 but wrote no bytes")
@@ -294,60 +409,61 @@ async def transcode_video(ctx: Context, req: VideoTranscodeRequest, progress: Pr
     return Outcome(result, producer=f"{await producer('ffmpeg')}/{ran}")
 
 
-async def _encode_windows(enc: Encoder, plan: encode.Plan, src: str, temp: str, scratch: list[str], clip: Clip | None, seconds: int, cpu_chain: str, upload_chain: str, gpu_args: list[str], cpu_args: list[str], encoder: str | None, audio: AudioSpec | None, probe: ffprobe_tool.Probe, timeout: float) -> str:
-    """One ffmpeg process per window, joined afterwards by a stream copy.
+def _windows(plan: encode.Plan, clip: Clip | None, seconds: int) -> list[Window]:
+    """The source, or its clip, as the plan splits it."""
+    if plan.windows == 1:
+        return [Window(_seek_args(clip), _clip_args(clip))]
+    assert plan.window_seconds is not None
+    start = int(clip.start) if clip else 0
+    windows = []
+    for index in range(plan.windows):
+        done = index * plan.window_seconds
+        length: list[str] = ["-t", str(plan.window_seconds)]
+        if index + 1 == plan.windows:
+            # The last window runs to the end of what was asked for; a probed duration was rounded
+            # up when the plan was made, so its sub-second tail is inside the final window's budget.
+            length = ["-t", str(seconds - done)] if clip and clip.duration else []
+        windows.append(Window(["-ss", str(start + done)], length))
+    return windows
 
-    Inside a window the same two CPU-decode stages apply, and the one that makes the first
-    window makes all of them: a window that fell from NVENC to libsvtav1 mid-file would carry
-    different AV1 extradata than its neighbours, the one thing `-c copy` cannot reconcile.
+
+async def _encode_windows(picture: Picture, stages: list[encode.Stage], temp: str, scratch: list[str], clip: Clip | None, audio: AudioSpec | None) -> str:
+    """One encode per window, joined afterwards by a stream copy; the name of the stage that made them.
+
+    The stage that makes the first window makes all of them: a window that fell from NVENC to
+    libsvtav1 mid-file would carry different AV1 extradata than its neighbours, the one thing
+    `-c copy` cannot reconcile.
 
     Audio is encoded once over the whole clip rather than per window: per-window AAC pads each
     one to a whole 1024-sample frame, so every boundary contributes up to 21 ms of drift.
     """
+    enc, probe = picture.enc, picture.probe
     base = temp[: -len(".mp4")]
-    start = int(clip.start) if clip else 0
-    head = ["-display_rotation", "0"]
-    picture = _stream_maps(probe, None)
     audio_path: str | None = None
     if audio is not None and probe.audio() is not None:
         audio_path = f"{base}-audio.mp4"
         scratch.append(audio_path)
         await enc.progress.emit("encode", message="audio")
-        done = await enc.run([*_seek_args(clip), *ffmpeg_tool.source(src), *ffprobe_tool.audio_map(probe), *_clip_args(clip), "-vn", *_audio_args(audio), "-y", "-f", "mp4", audio_path], phase="encode", span=0.0)
+        done = await enc.run([*_seek_args(clip), *ffmpeg_tool.source(picture.src), *ffprobe_tool.audio_map(probe), *_clip_args(clip), "-vn", *_audio_args(audio), "-y", "-f", "mp4", audio_path], phase="encode", span=0.0)
         if done.code != 0:
             raise EmsError(TOOL_FAILED, f"the audio pass failed: {done.tail(2, 300)}")
 
-    assert plan.window_seconds is not None
     segments: list[str] = []
-    stage = ""
-    for index in range(plan.windows):
-        at = start + index * plan.window_seconds
-        remaining = seconds - index * plan.window_seconds
-        # The last window runs to the end of what was asked for; a probed duration was rounded
-        # up when the plan was made, so its sub-second tail is inside the final window's budget.
-        length: list[str] = ["-t", str(plan.window_seconds)]
-        if index + 1 == plan.windows:
-            length = ["-t", str(remaining)] if clip and clip.duration else []
+    span = 1.0 / len(picture.windows)
+    for index in range(len(picture.windows)):
         segment = f"{base}-seg-{index}.mp4"
         scratch.append(segment)
         segments.append(segment)
-        span = 1.0 / plan.windows
-        ok = False
-        if encoder and stage != "cpu":
-            done = await enc.run([*head, "-ss", str(at), *ffmpeg_tool.source(src), *picture, *length, "-vf", upload_chain, *gpu_args, "-an", "-y", "-f", "mp4", segment], phase="encode", base=index * span, span=span)
-            ok = done.code == 0
-            if ok:
-                stage = "gpu"
-        if not ok and stage != "gpu":
-            done = await enc.run([*head, "-ss", str(at), *ffmpeg_tool.source(src), *picture, *length, "-vf", cpu_chain, *cpu_args, "-an", "-y", "-f", "mp4", segment], phase="encode", base=index * span, span=span)
-            ok = done.code == 0
-            if ok:
-                stage = "cpu"
-        if not ok:
-            raise EmsError(TOOL_FAILED, f"window {index + 1} of {plan.windows} failed: {done.tail(2, 300)}")
+        for stage in stages:
+            done = await picture.encode(stage, index, None, ["-an", "-y", "-f", "mp4", segment], base=index * span, span=span)
+            if done.code == 0:
+                stages = [stage]
+                break
+        else:
+            raise EmsError(TOOL_FAILED, f"window {index + 1} of {len(picture.windows)} failed: {done.tail(2, 300)}")
     await enc.progress.emit("join")
-    await _concat(enc.ctx, segments, audio_path, temp, timeout)
-    return f"{encoder}/upload" if stage == "gpu" else encode.CPU_ENCODER
+    await _concat(enc.ctx, segments, audio_path, temp, enc.timeout)
+    return stages[0].name
 
 
 # ---- audio ----

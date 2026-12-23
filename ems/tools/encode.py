@@ -22,12 +22,16 @@ back hardware frames, so without it stage one would not rotate while the CPU sta
 `-noautorotate`, which suppresses the turn but passes the matrix on to the output for the
 browser to apply. The caller's `angle` is the only thing that turns pixels — the same rule as
 every other op.
+
+`Shape.denoise` lessens noise with nlmeans, a filter the card has only as OpenCL, so it leaves out
+stage one and splits stage two: the noise taken out on the card, then on the CPU, four times slower.
 """
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Literal
 
 # Codecs NVDEC has no usable decoder for: each of these fails the full-VRAM stage outright, so
 # it is skipped up front rather than learnt from a failed ffmpeg. Per codec, not per family: plain
@@ -46,7 +50,35 @@ class Shape:
     height: int | None = None
     angle: int = 0
     mirror: bool = False
-    deinterlace: bool = False
+    # "auto" deinterlaces the frames idet finds interlaced, whatever the file says of them.
+    deinterlace: bool | Literal["auto"] = False
+    # Above 0, at most 1.
+    denoise: float | None = None
+
+
+# nlmeans' patch and search window. Measured on film grain and tape noise, its default window (15) takes
+# out no more and costs over ten times as much.
+NLMEANS_WINDOW = "p=5:r=7"
+
+# The global arguments that give a chain's OpenCL filters their device.
+OPENCL_DEVICE = ["-init_hw_device", "opencl=cl", "-filter_hw_device", "cl"]
+
+
+def deinterlace_filters(shape: Shape) -> list[str]:
+    if shape.deinterlace == "auto":
+        # idet marks each frame by what it sees in it, and yadif reads the mark.
+        return ["idet", "yadif=deint=interlaced"]
+    return ["yadif"] if shape.deinterlace else []
+
+
+def denoise_filters(shape: Shape, *, opencl: bool = False) -> list[str]:
+    """nlmeans at a strength from 1.5 for a trace of grain to 6 for the coarse noise of a worn tape."""
+    if not shape.denoise:
+        return []
+    options = f"s={1 + 5 * shape.denoise:g}:{NLMEANS_WINDOW}"
+    if opencl:
+        return ["format=yuv420p", "hwupload", f"nlmeans_opencl={options}", "hwdownload", "format=yuv420p"]
+    return [f"nlmeans={options}"]
 
 
 def scale_spec(width: int | None, height: int | None) -> str | None:
@@ -72,16 +104,22 @@ def turn_filters(angle: int, mirror: bool) -> list[str]:
     return parts + (["hflip"] if mirror else [])
 
 
-def cpu_filters(shape: Shape) -> str:
-    """The CPU chain."""
+def source_filters(shape: Shape, *, opencl: bool = False) -> list[str]:
+    """What is done to the picture at its own size and as it is stored, before `fit_filters`."""
+    return deinterlace_filters(shape) + denoise_filters(shape, opencl=opencl)
+
+
+def fit_filters(shape: Shape) -> list[str]:
     parts: list[str] = []
-    if shape.deinterlace:
-        parts.append("yadif")
     spec = scale_spec(shape.width, shape.height)
     if spec:
         parts.append(f"scale={spec}")
-    parts += turn_filters(shape.angle, shape.mirror)
-    return ",".join(parts) or "null"
+    return parts + turn_filters(shape.angle, shape.mirror)
+
+
+def cpu_filters(shape: Shape) -> str:
+    """The CPU chain."""
+    return ",".join(source_filters(shape) + fit_filters(shape)) or "null"
 
 
 def cuda_filters(shape: Shape) -> str | None:
@@ -90,9 +128,9 @@ def cuda_filters(shape: Shape) -> str | None:
     transpose_cuda's dir values match the CPU filter's for 0-3 and add dir=reversal for a
     half-turn. There is no hflip_cuda (only hflip_vulkan, another hwaccel), so a mirrored
     source cannot stay in VRAM end to end and gets no CUDA chain rather than an approximation;
-    it still reaches NVENC through the upload chain.
+    it still reaches NVENC through the upload chain. Nor has CUDA an idet or an nlmeans.
     """
-    if shape.mirror:
+    if shape.mirror or shape.denoise or shape.deinterlace == "auto":
         return None
     parts: list[str] = []
     if shape.deinterlace:
@@ -104,9 +142,37 @@ def cuda_filters(shape: Shape) -> str | None:
     return ",".join(parts)
 
 
+# Stage two's end: the frames handed to VRAM in a format NVENC accepts.
+UPLOAD = ["format=yuv420p", "hwupload_cuda"]
+
+
 def upload_filters(shape: Shape) -> str:
-    """Stage two: the CPU chain, then the frames handed to VRAM in a format NVENC accepts."""
-    return f"{cpu_filters(shape)},format=yuv420p,hwupload_cuda"
+    """Stage two: the CPU chain, then `UPLOAD`."""
+    return f"{cpu_filters(shape)},{','.join(UPLOAD)}"
+
+
+@dataclass(frozen=True)
+class Stage:
+    """One way to encode a picture decoded on the CPU, by the name `meta.producer` gives it: ffmpeg's
+    `device` arguments, the filters `before` and `after` the frames are steadied, and the encoder's."""
+
+    name: str
+    before: list[str]
+    after: list[str]
+    encode: list[str]
+    device: tuple[str, ...] = ()
+
+
+def cpu_decode_stages(shape: Shape, encoder: str | None, gpu_args: list[str], cpu_args: list[str]) -> list[Stage]:
+    """Stages two and three, in the order they are tried. `encoder` is the NVENC one, or None."""
+    fit = fit_filters(shape)
+    stages = []
+    if encoder and shape.denoise:
+        stages.append(Stage(f"{encoder}/opencl", source_filters(shape, opencl=True), fit + UPLOAD, gpu_args, tuple(OPENCL_DEVICE)))
+    if encoder:
+        stages.append(Stage(f"{encoder}/upload", source_filters(shape), fit + UPLOAD, gpu_args))
+    stages.append(Stage(CPU_ENCODER, source_filters(shape), fit, cpu_args))
+    return stages
 
 
 def cpu_encode_args(quality: int, speed: int) -> list[str]:

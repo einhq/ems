@@ -465,6 +465,14 @@ RUN mkdir -p /opt/colorize \
     && echo "d81711971ec59200da26d5e8a1afae8dd3778d495ea8ad7a7dadc769f403f7e7  /opt/colorize/ddcolor_modelscope.bin" | sha256sum -c -
 ENV CFG_COLORIZE_ROOT=/opt/colorize
 
+# The upscaler (image.upscale, ems/modelworker/upscale.py): Real-ESRGAN's RealESRNet_x4plus
+# (BSD-3-Clause), from its v0.1.1 release, checked against its sha256. ~64 MB.
+RUN mkdir -p /opt/upscale \
+    && curl -fsSL -o /opt/upscale/RealESRNet_x4plus.pth \
+        "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.1/RealESRNet_x4plus.pth" \
+    && echo "a820b9bde89a874d7599d545567308ce6c128fc8754a53208eda016d40aa81df  /opt/upscale/RealESRNet_x4plus.pth" | sha256sum -c -
+ENV CFG_UPSCALE_ROOT=/opt/upscale
+
 # The second speech detector in front of whisper (inference_ops.speech_chunks): FireRedVAD's AED
 # model (Apache-2.0, Xiaohongshu's FireRed team), which scores speech, singing and music. The
 # package without its declared dependencies: it needs kaldiio and kaldi-native-fbank beside the

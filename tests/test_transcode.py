@@ -1,6 +1,7 @@
 """`video.transcode` and `audio.transcode`: the ladder, the windows, the refusal and the
 publish, with ffmpeg and ffprobe stood in for. The encoders themselves run in the container."""
 
+import json
 import os
 
 from ems.ops import transcode
@@ -16,13 +17,22 @@ def fake_probe(duration="10.0", fps="25/1", codec="h264", audio=True, width=1920
 
 
 class FakeFfmpeg:
-    """Scripted ffmpeg: which argument makes a run fail, what it writes otherwise."""
+    """Scripted ffmpeg: which argument makes a run fail, what it writes otherwise. A run of the
+    steadying tool is kept as its job, and writes what the encoder in it would."""
 
     def __init__(self, fail_when=()):
         self.fail_when = tuple(fail_when)
         self.runs: list[list[str]] = []
+        self.jobs: list[tuple[str, dict]] = []
 
-    async def streaming(self, args, *, timeout, on_line, env=None):
+    async def streaming(self, args, *, timeout, on_line, env=None, cwd=None):
+        if "ems.tools.steady" in args:
+            step, path = args[-2:]
+            with open(path) as f:
+                job = json.load(f)
+            self.jobs.append((step, job))
+            args = job["encode"] if step == "apply" else [job["plan"]]
+            args = [*(job.get("decode") or []), *args]
         self.runs.append(list(args))
         out = args[-1]
         if any(marker in " ".join(args) for marker in self.fail_when):
@@ -230,3 +240,78 @@ async def test_a_rendition_maps_the_picture_and_the_sound_that_decodes(client, d
     args = next(run for run in ffmpeg.runs if "-progress" in run)
     maps = [args[i + 1] for i, arg in enumerate(args) if arg == "-map"]
     assert maps == ["0:1", "0:2"]
+
+
+def value(args, flag):
+    return args[args.index(flag) + 1]
+
+
+async def test_a_noisy_tape_falls_from_the_cards_filter_to_the_cpus(client, dirs, monkeypatch):
+    ro, rw = dirs
+    (ro / "clip.mp4").write_bytes(b"mp4")
+    ffmpeg = FakeFfmpeg(fail_when=("nlmeans_opencl",))
+    install(monkeypatch, ffmpeg)
+    r = await client.post("/v0/video/transcode", json=video_body(ro, rw, video={"deinterlace": "auto", "denoise": 0.5}))
+    assert r.status_code == 200, r.json()
+    encodes = [run for run in ffmpeg.runs if "-progress" in run]
+    assert len(encodes) == 2 and "-init_hw_device" in encodes[0] and "-init_hw_device" not in encodes[1]
+    assert value(encodes[1], "-vf").startswith("idet,yadif=deint=interlaced,nlmeans=s=3.5:p=5:r=7,transpose=2")
+    assert r.json()["meta"]["producer"].endswith("/av1_nvenc/upload")
+    for denoise in (0, 1.5):
+        r = await client.post("/v0/video/transcode", json=video_body(ro, rw, video={"denoise": denoise}))
+        assert r.status_code == 400 and r.json()["error"]["code"] == "invalid_request"
+
+
+async def test_a_shaken_film_is_measured_then_steadied_between_two_processes(client, dirs, monkeypatch):
+    ro, rw = dirs
+    (ro / "clip.mp4").write_bytes(b"mp4")
+    probe = fake_probe(width=720, height=576)
+    probe.first("video").update(sample_aspect_ratio="16:15", color_range="tv", color_space="unknown")
+    ffmpeg = FakeFfmpeg()
+    install(monkeypatch, ffmpeg, probe=probe)
+    r = await client.post("/v0/video/transcode", json=video_body(ro, rw, video={"deinterlace": "auto", "denoise": 1, "steady": True}, clip={"start": 2, "duration": 6}))
+    assert r.status_code == 200, r.json()
+    (first, plan), (second, job) = ffmpeg.jobs
+    assert (first, second) == ("plan", "apply")
+    assert plan["motion"] == job["motion"] == [480, 360] and plan["fps"] == 25 and job["size"] == [720, 576] and job["window"] == 0
+    # Both passes decode the same frames: the same stretch at the same rate, deinterlaced the same way.
+    small, full = plan["decodes"][0], job["decode"]
+    assert value(small, "-vf") == "idet,yadif=deint=interlaced,fps=25/1,scale=480:360:flags=area,format=gray"
+    assert value(full, "-vf").startswith("idet,yadif=deint=interlaced,format=yuv420p,hwupload,nlmeans_opencl=") and value(full, "-vf").endswith(",fps=25/1,format=yuv420p")
+    assert [(value(d, "-ss"), value(d, "-t"), value(d, "-map")) for d in (small, full)] == [("2", "6", "0:0")] * 2
+    # The encoder reads the frames from the pipe and the sound from the source, over the same stretch.
+    encoder = job["encode"]
+    assert value(encoder, "-i") == "pipe:0" and value(encoder, "-s") == "720x576" and value(encoder, "-r") == "25/1"
+    assert encoder[encoder.index("-ss") + 1] == "2" and [encoder[i + 1] for i, a in enumerate(encoder) if a == "-map"] == ["0:v:0", "1:1"]
+    assert value(encoder, "-vf") == "setsar=16/15,setparams=range=tv,transpose=2,format=yuv420p,hwupload_cuda"
+    assert r.json()["meta"]["producer"].endswith("/av1_nvenc/opencl+steady/1")
+    assert os.listdir(rw) == ["1920x1080.mp4"]
+
+
+async def test_a_long_shaken_tape_is_measured_whole_and_steadied_in_windows(client, dirs, monkeypatch):
+    ro, rw = dirs
+    (ro / "tape.dv").write_bytes(b"dv")
+    ffmpeg = FakeFfmpeg()
+    install(monkeypatch, ffmpeg, probe=fake_probe(duration="5040.0", codec="dvvideo", width=720, height=576))
+    r = await client.post("/v0/video/transcode", json={"file": {"path": str(ro / "tape.dv")}, "output": {"path": str(rw / "x.mp4")}, "video": {"steady": True}})
+    assert r.status_code == 200, r.json()
+    (_, plan), *applied = ffmpeg.jobs
+    assert [value(d, "-ss") for d in plan["decodes"]] == ["0", "840", "1680", "2520", "3360", "4200"]
+    assert [(step, job["window"], value(job["decode"], "-ss")) for step, job in applied] == [("apply", i, str(840 * i)) for i in range(6)]
+    assert all("-an" in job["encode"] for _, job in applied)
+    assert r.json()["meta"]["producer"].endswith("/av1_nvenc/upload+steady/1")
+
+
+async def test_a_picture_of_unknown_size_is_not_steadied(client, dirs, monkeypatch):
+    ro, rw = dirs
+    (ro / "clip.mp4").write_bytes(b"mp4")
+    install(monkeypatch, FakeFfmpeg(), probe=fake_probe(width=None))
+    r = await client.post("/v0/video/transcode", json=video_body(ro, rw, video={"steady": True}))
+    assert r.status_code == 422 and r.json()["error"]["code"] == "refused" and r.json()["error"]["permanent"] is True
+
+
+def test_the_rate_a_picture_is_steadied_at():
+    assert transcode.steady_rate({"r_frame_rate": "30000/1001"}) == (30000, 1001)
+    # A phone's variable rate, which the container gives as its clock.
+    assert transcode.steady_rate({"r_frame_rate": "90000/1", "avg_frame_rate": "2997/100"}) == (2997, 100)
+    assert transcode.steady_rate({"r_frame_rate": "0/0"}) is None

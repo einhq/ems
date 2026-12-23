@@ -26,6 +26,7 @@ response per connection.
   -> {"op":"denoise","path":"/files/…/master.tif","out":"/scratch/…/.ems-….tiff","noise":"15","strength":0.5,"format":"tiff"}
   -> {"op":"deblur","path":"/files/…/master.tif","out":"/scratch/…/.ems-….tiff","blur":"motion","strength":1,"edge":2048,"format":"tiff"}
   -> {"op":"colorize","path":"/files/…/master.tif","out":"/scratch/…/.ems-….tiff","angle":90,"strength":1,"format":"tiff"}
+  -> {"op":"upscale","path":"/files/…/print.jpg","out":"/scratch/…/.ems-….png","scale":4,"format":"png"}
   -> {"op":"shot_boundaries","path":"/scratch/…/frames.rgb","times":[0.0,0.04,…],"duration":180.5,"threshold":0.6,…}
   -> {"op":"embed_image_texts","texts":["segelbåt"]}
   -> {"op":"detect_faces","path":"/files/S1/01K...","angle":270,"mirror":false}
@@ -309,6 +310,9 @@ def _log_model_cache() -> None:
     if not os.path.isfile(os.path.join(registry.COLORIZE_ROOT, f"{registry.COLORIZE_MODEL}.bin")):
         log(f"WARNING colourizer {registry.COLORIZE_MODEL}.bin is missing from {registry.COLORIZE_ROOT} — image.colorize will fail. "
             f"Rebuild the image or set CFG_COLORIZE_ROOT.")
+    if not os.path.isfile(os.path.join(registry.UPSCALE_ROOT, f"{registry.UPSCALE_MODEL}.pth")):
+        log(f"WARNING upscaler {registry.UPSCALE_MODEL}.pth is missing from {registry.UPSCALE_ROOT} — image.upscale will fail. "
+            f"Rebuild the image or set CFG_UPSCALE_ROOT.")
     if not os.path.isfile(os.path.join(registry.TRANSNET_ROOT, registry.TRANSNET_WEIGHTS)):
         log(f"WARNING shot detector {registry.TRANSNET_WEIGHTS} is missing from {registry.TRANSNET_ROOT} — video.shots will fail. "
             f"Rebuild the image or set CFG_TRANSNET_ROOT.")
@@ -495,6 +499,12 @@ def handle(request: dict) -> dict:
         if not path or not out:
             raise ValueError("colorize: missing path or out")
         return ops.colorize(path, out, int(request.get("angle") or 0), float(request.get("strength", 1.0)), str(request.get("format") or "png"))
+
+    if op == "upscale":
+        path, out = request.get("path"), request.get("out")
+        if not path or not out:
+            raise ValueError("upscale: missing path or out")
+        return ops.upscale(path, out, int(request.get("scale") or 4), str(request.get("format") or "png"))
 
     if op == "shot_boundaries":
         path, times = request.get("path"), request.get("times")

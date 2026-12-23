@@ -352,6 +352,8 @@ def main() -> int:
         import os
         import sys
 
+        import torch
+
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'ems', 'modelworker'))
         import model_registry
         from colorize import SIDE, Colorizer
@@ -362,13 +364,53 @@ def main() -> int:
         hills = y > 0.5 + 0.08 * np.sin(6 * x)
         texture = np.random.default_rng(0).normal(0, 6, (SIDE, SIDE)).astype(np.float32)
         light = np.where(hills, 40 + texture, 85 - 20 * y).astype(np.float32)
-        card, cpu = Colorizer(path, 'cuda').run(light), Colorizer(path, 'cpu').run(light)
+        torch.cuda.reset_peak_memory_stats()
+        colorizer = Colorizer(path, 'cuda')
+        # torch reserves more of the card on the second picture than on the first, and no more after.
+        colorizer.run(light)
+        card = colorizer.run(light)
+        held = torch.cuda.max_memory_reserved() / 2**20
+        cpu = Colorizer(path, 'cpu').run(light)
+        need = model_registry.CARD_NEED_MB['colorize']
         apart, most = float(np.abs(card - cpu).max()), float(np.abs(card).max())
-        print(f'card/CPU largest difference {apart:.2f} | strongest colour {most:.1f} (of CIELAB a and b, some 100)')
+        print(f'card/CPU largest difference {apart:.2f} | strongest colour {most:.1f} (of CIELAB a and b, some 100) | {held:.0f} MB of the card, {need:.0f} asked')
         if apart > 2:
             raise RuntimeError(f'card and CPU disagree ({apart:.2f})')
         if most < 5:
             raise RuntimeError(f'the picture was given no colours ({most:.1f})')
+        if held > need:
+            raise RuntimeError(f'colouring held {held:.0f} MB of the card, over the {need:.0f} MB it asks for (CARD_NEED_MB)')
+
+    @check('RealESRNet upscaler (card against CPU)')
+    def _upscale():
+        import os
+        import sys
+
+        import cv2
+
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'ems', 'modelworker'))
+        import model_registry
+        from upscale import FACTOR, TILE, Upscaler
+
+        path = os.path.join(model_registry.UPSCALE_ROOT, f'{model_registry.UPSCALE_MODEL}.pth')
+        # Discs with sharp edges, shrunk to a tile and kept as a camera's JPEG: enlarged, they are
+        # nearer what they were than smooth scaling brings them. Without JPEG's losses they would not be.
+        rng = np.random.default_rng(0)
+        side = TILE * FACTOR
+        large = np.full((side, side, 3), 0.5, np.float32)
+        for _ in range(40):
+            cv2.circle(large, tuple(int(v) for v in rng.integers(0, side, 2)), int(rng.integers(20, 160)), tuple(float(v) for v in rng.uniform(0, 1, 3)), -1)
+        shrunk = np.rint(cv2.resize(large, (TILE, TILE), interpolation=cv2.INTER_AREA) * 255).astype(np.uint8)
+        small = cv2.imdecode(cv2.imencode('.jpg', shrunk, [cv2.IMWRITE_JPEG_QUALITY, 80])[1], cv2.IMREAD_COLOR).astype(np.float32) / 255
+        card, cpu = Upscaler(path, 'cuda').run(small), Upscaler(path, 'cpu').run(small)
+        apart = float(np.abs(card - cpu).max()) * 255
+        smooth = np.clip(cv2.resize(small, (side, side), interpolation=cv2.INTER_CUBIC), 0, 1)
+        before, after = float(np.abs(smooth - large).mean()) * 255, float(np.abs(card - large).mean()) * 255
+        print(f'card/CPU largest difference {apart:.2f}/255 | error {before:.2f} smoothly -> {after:.2f}')
+        if apart > 2:
+            raise RuntimeError(f'card and CPU disagree ({apart:.2f}/255)')
+        if after > before * 0.7:
+            raise RuntimeError(f'enlarged no better than smoothly ({before:.2f} -> {after:.2f})')
 
     @check('TransNetV2 shot scores (card against CPU)')
     def _shots():
@@ -695,6 +737,58 @@ def main() -> int:
         if not torch.isfinite(out_av).all():
             raise RuntimeError('LR-ASD produced non-finite scores')
         print(f'LR-ASD forward OK on cuda, output {tuple(out_av.shape)}')
+
+    @check('pages (Chromium grabbed and encoded, NVENC and CPU)')
+    def _pages():
+        import asyncio
+        import http.server
+        import os
+        import tempfile
+        import threading
+
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+        from ems.pages import Mp4Splitter, Output, PageSpec, TsSplitter, renderer
+
+        class Page(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/html')
+                self.end_headers()
+                self.wfile.write(b'<body style="background:#246"><h1>EMS</h1></body>')
+
+            def log_message(self, *args):
+                pass
+
+        async def playable(source, output):
+            while not output.playable:
+                chunk = await source.read(1 << 16)
+                if not chunk:
+                    raise RuntimeError('the encoder stopped')
+                output.feed(chunk)
+
+        async def stream(url, encoder):
+            async def encoders():
+                return {encoder}
+
+            launch = renderer(1500, encoders, lambda: tempfile.mkdtemp(prefix='ems-selftest-'), print)
+            rendering = await launch(PageSpec(url=url, output={'mp4': {'path': 'page.mp4'}, 'ts': {'path': 'page.ts'}}), 'selftest')
+            try:
+                await asyncio.wait_for(asyncio.gather(
+                    playable(rendering.outputs['mp4'], Output(Mp4Splitter())),
+                    playable(rendering.outputs['ts'], Output(TsSplitter())),
+                ), 30)
+                await asyncio.wait_for(rendering.loaded(), 15)
+            finally:
+                await rendering.stop()
+            print(f'{encoder}: MP4 and MPEG-TS each gave a keyframe, and the page loaded')
+
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Page)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            for encoder in ('h264_nvenc', 'libopenh264'):
+                asyncio.run(stream(f'http://127.0.0.1:{server.server_port}/', encoder))
+        finally:
+            server.shutdown()
 
     print('\n' + '=' * 60)
     if SKIPPED:

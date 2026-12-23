@@ -51,7 +51,7 @@ async def step(name: str, args: list[str], params: dict, *, timeout: float, modu
     if done.code == REFUSED and isinstance(answer, dict) and answer.get("error") in CODES:
         raise EmsError(CODES[answer["error"]], str(answer.get("message")))
     if done.code != 0 or not isinstance(answer, dict):
-        raise EmsError(TOOL_FAILED, f"inpaint {name} failed: {done.tail() or f'exit {done.code}'}")
+        raise EmsError(TOOL_FAILED, f"{module.rpartition('.')[2]} {name} failed: {done.tail() or f'exit {done.code}'}")
     return answer
 
 

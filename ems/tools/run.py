@@ -191,7 +191,7 @@ def require(name: str) -> str:
     return path
 
 
-async def run_streaming(args: list[str], *, timeout: float | None, on_line, env: dict | None = None) -> Completed:
+async def run_streaming(args: list[str], *, timeout: float | None, on_line, env: dict | None = None, cwd: str | None = None) -> Completed:
     """Like `run`, but each line the tool writes to stdout reaches `on_line` as it appears.
 
     For ffmpeg's `-progress pipe:1`, which writes `key=value` lines while it works; a line is
@@ -205,6 +205,7 @@ async def run_streaming(args: list[str], *, timeout: float | None, on_line, env:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         env=env,
+        cwd=cwd,
         start_new_session=True,
     )
 

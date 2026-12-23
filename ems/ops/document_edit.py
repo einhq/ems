@@ -25,12 +25,11 @@ from ..context import Context
 from ..errors import EmsError, TOOL_FAILED, invalid
 from ..schemas import FileRef, OutputSpec, Strict, WithOptions
 from ..streaming import Outcome, Progress, run_op
-from ..tools import inpaint as inpaint_tool
 from ..tools.versions import producer
 from .document_batch import MAX_PAGES, pdf_input
+from .document_page import pdf_step
 from .image import RenditionTarget, render_targets
 
-TOOL = "ems.tools.pdf_pages"
 # The most PDFs put together at once, and pages in what they make.
 MAX_DOCUMENTS = 100
 MAX_ASSEMBLED = 2000
@@ -67,7 +66,7 @@ async def thumbnails(ctx: Context, req: ThumbnailsRequest, progress: Progress) -
         try:
             await progress.emit("render")
             sheet = os.path.join(scratch, "sheet.png")
-            drawn = await inpaint_tool.step("sheet", [path, sheet], {"tile": req.tile, "width": SHEET_WIDTH, "max_pages": MAX_PAGES}, timeout=ctx.settings.tool_stall_seconds, module=TOOL)
+            drawn = await pdf_step(ctx, "sheet", [path, sheet], {"tile": req.tile, "width": SHEET_WIDTH, "max_pages": MAX_PAGES})
             rendered = await render_targets(ctx, sheet, 0, False, [RenditionTarget(output=req.output)])
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
@@ -87,7 +86,7 @@ async def assemble(ctx: Context, req: AssembleRequest, progress: Progress) -> Ou
     try:
         async with ctx.admission.slot("tools", interactive=req.options.interactive):
             await progress.emit("assemble", message=f"{len(req.pages)} pages")
-            made = await inpaint_tool.step("assemble", [temp, *paths], {"pages": [[ref.document, ref.page, ref.turn] for ref in req.pages]}, timeout=ctx.settings.tool_stall_seconds, module=TOOL)
+            made = await pdf_step(ctx, "assemble", [temp, *paths], {"pages": [[ref.document, ref.page, ref.turn] for ref in req.pages]})
         size = os.path.getsize(temp) if os.path.isfile(temp) else 0
         if size == 0:
             raise EmsError(TOOL_FAILED, "PDFium wrote no PDF")

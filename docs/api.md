@@ -2,9 +2,9 @@
 
 EMS (EiN Media Service) is a stateless service that answers questions about media bytes and
 produces media bytes: probing, renditions, transcodes, web pages rendered into live video, fingerprints, face detection, speech,
-image-text embeddings, text embeddings, document text extraction, faded colours restored, inpainting and the defects it fills, denoising, deblurring, colourizing, and one picture's metadata copied onto another. It owns the tools (ffmpeg,
+image-text embeddings, text embeddings, document text extraction, faded colours restored, inpainting and the defects it fills, denoising, deblurring, colourizing, enlarging, and one picture's metadata copied onto another. It owns the tools (ffmpeg,
 ImageMagick, exiftool, chromaprint, OpenCV, Chromium) and the models (SigLIP2, RetinaFace and TransFace, a text
-embedder (bge-m3), PP-OCRv6, whisper, NeMo diarization and voiceprints, LR-ASD, LaMa, the scratch detector of Bringing Old Photos Back to Life, SCUNet, Restormer, DDColor) so that a caller never
+embedder (bge-m3), PP-OCRv6, whisper, NeMo diarization and voiceprints, LR-ASD, LaMa, the scratch detector of Bringing Old Photos Back to Life, SCUNet, Restormer, DDColor, RealESRNet) so that a caller never
 depends on which tool or model answers.
 
 This document is the contract. It is written to stand on its own: a caller with a directory of
@@ -588,7 +588,7 @@ not touched.
   IPTC, a maker note and the colour profile, each in its own group where the format holds it
   (exiftool's `-tagsFromFile -all:all`). A grey profile is not put on a picture in colour, such as
   a colourized one (_0.6.9_). Left out are the tags that describe the source's own
-  layout (sizes, offsets, compression), its embedded thumbnail and preview, which show it as it
+  layout (its size in pixels, offsets, compression), its embedded thumbnail and preview, which show it as it
   was, its XMP `InstanceID`, since the output is another instance, and its orientation.
 - The orientation is the file's: its `angle` and `mirror` are written as the EXIF `Orientation`
   that shows it upright (90 is 8, 180 is 3, 270 is 6; with `mirror` 7, 4 and 5, and 2 for 0), and
@@ -730,6 +730,39 @@ ones that were there, and a caller says so beside the picture.
 Result: `{ "path", "width", "height", "channels", "depth", "bytes" }`. `meta.producer` is the
 weights' name, `ddcolor_modelscope`.
 
+### 4.3j `image.upscale` _(implemented, 0.6.10)_
+
+A small picture, two or four times as wide and high: a small print, or a photo of an early digital
+camera. **What it adds is guessed**, sparingly: a caller says so beside the picture.
+
+```json
+{
+  "file": { "path": "…/beach.jpg" },
+  "scale": 4,
+  "output": { "path": "…/larger.png", "format": "png" }
+}
+```
+
+- The upscaler is Real-ESRGAN's RealESRNet_x4plus, model family `upscale`, the one of its models
+  trained for fidelity alone. Edges come out firm and JPEG's blocks and coloured specks go, and
+  with them the finest grain; what the small picture does not hold stays soft, faces included. That is
+  where it beats a browser's own scaling: a JPEG comes nearer the true picture, one shrunk
+  without loss does not. The models trained to look sharp (Real-ESRGAN's own x4plus) are not
+  offered: they redraw faces.
+- `scale` is `4` (the default) or `2`, the same answer averaged down.
+- Only a picture of at most 2048 pixels a side is enlarged; a longer one is `invalid_request`. It
+  goes through the model in tiles of 256 px, 24 px of them around the part that is kept: 2 s for
+  640×480 on an RTX 5060 Ti and 22 s for 2048×1536.
+- The output keeps the file's bit depth (8 or 16 bits) and its channels (grey, RGB or RGBA, whose
+  alpha is enlarged smoothly). It carries no metadata and no colour profile, as `image.inpaint`'s.
+  Output formats `png` (the default) and `tiff`, lossless, so `quality` is refused. The file is
+  taken as stored: `angle` and `mirror` are refused. A file OpenCV has no reader for, or of floats,
+  is `unsupported`; one neither OpenCV nor ImageMagick can decode `undecodable`.
+- _long_: it streams `fraction` by the tiles done.
+
+Result: `{ "path", "width", "height", "channels", "depth", "bytes" }`, the size that of the enlarged
+picture. `meta.producer` is the weights' name, `RealESRNet_x4plus`.
+
 ### 4.4 `video.frames` _(implemented)_
 
 Frames as images. _long_.
@@ -842,7 +875,7 @@ cuts were found with. With
 {
   "file": { "path": "…/DJI_0114.MP4", "angle": 0 },
   "output": { "path": "…/1920x1080.mp4", "format": "mp4" },
-  "video": { "codec": "av1", "box": { "width": 1920, "height": 1080 }, "quality": 32, "speed": 8, "deinterlace": false },
+  "video": { "codec": "av1", "box": { "width": 1920, "height": 1080 }, "quality": 32, "speed": 8, "deinterlace": false, "denoise": null, "steady": false },
   "audio": { "codec": "aac", "bitrate": "128k" },
   "clip": { "start": 1.0, "duration": 20.0 },
   "hints": { "source_codec": "hevc" }
@@ -856,6 +889,17 @@ cuts were found with. With
   (SVT-AV1's 0–13). EMS maps them onto whichever encoder it uses — on NVENC, `quality + 6` as
   `cq`, measured to give the same bytes — so the same request produces comparable output on
   either.
+- `video.deinterlace: true` runs yadif over every frame; `"auto"` (_0.6.10_) over those that look
+  interlaced, whatever the file says of itself, for a tape or a transferred film that holds both.
+- `video.denoise` (_0.6.10_, above 0, at most 1) lessens grain and noise, each frame on its own
+  (nlmeans): about 0.5 for film grain, up to 1 for the coarse noise of a worn tape, which takes
+  fine texture with it. Interlaced frames are to be deinterlaced with it.
+- `video.steady` (_0.6.10_) takes the shake out of a film or a hand-held recording. The camera's motion
+  is measured first, in a pass of its own (the progress phase `motion`), and smoothed over about
+  half a second within each shot, so that a pan stays a pan; the picture is enlarged by up to a tenth, a
+  shot at a time, to keep its moving edge out of sight, and a jolt that would need more is only
+  lessened. The picture comes out at a constant frame rate. One whose size or rate cannot be read is
+  **`refused`**, permanently. Interlaced frames are to be deinterlaced with it too.
 - `audio: null` drops the sound; `clip` cuts before encoding (`start` is an input-side seek,
   `duration` an output-side length).
 - `hints.source_codec` (ffmpeg's name) lets EMS skip the GPU decode it knows will fail for a
@@ -864,7 +908,9 @@ cuts were found with. With
 
 EMS chooses the chain and falls back on its own — everything in VRAM, then a CPU decode into
 the GPU encoder, then the CPU alone — and `meta.producer` names what ran
-(`ffmpeg/9.1/av1_nvenc/cuda`, `…/av1_nvenc/upload`, `…/libsvtav1`). A CPU decode's memory
+(`ffmpeg/9.1/av1_nvenc/cuda`, `…/av1_nvenc/upload`, `…/libsvtav1`). With `denoise`, `steady` or
+`"auto"` the decode is on the CPU, `denoise` runs on the card first (`…/av1_nvenc/opencl`), about four
+times as fast as on the CPU it falls back to, and a steadied picture's producer ends in `+steady/1`. A CPU decode's memory
 footprint is projected from the frame count before it starts and a source over the budget is
 encoded as several windows, one process each, joined by a stream copy with the audio encoded
 once over the whole clip; only a source whose windows cannot be placed is **`refused`** —
@@ -1224,8 +1270,8 @@ reads a PDF page as a picture only when it carries no usable text layer (fewer t
 pages; a picture, a camera RAW through its preview included, is read whole in the display frame
 `file.angle`/`file.mirror` name. Both go to the text reader `ocr.read` runs (PP-OCRv6, model family
 `ocr`), and `meta.producer` names it when it read the text (_5.2_; Tesseract before).
-`languages` is accepted and changes nothing: the reader tells each picture's language itself (§4.21a). A document that
-cannot be opened is `unsupported` (permanent); a reader that is busy or down fails the request
+`languages` is accepted and changes nothing: the reader tells each picture's language itself (§4.21a). A PDF that
+cannot be opened is `undecodable`; a reader that is busy or down fails the request
 rather than answering empty text.
 
 ### 4.21b `document.renditions` _(implemented, 0.3.14)_
@@ -1277,8 +1323,8 @@ A scanned document, or a photographed page, as a PDF whose text a viewer finds a
   JPEG, with its lines laid over it the same way.
 - **The text** is set in DejaVu Sans, embedded, so every letter the reader writes is kept. The PDF is
   not made PDF/A.
-- **Anything else** is `unsupported`; an `output` not named `.pdf` is `invalid_request`. Runs in the
-  `tools` lane and takes a model slot for each page it reads.
+- **Anything else** is `unsupported`, a PDF PDFium cannot open `undecodable`; an `output` not named
+  `.pdf` is `invalid_request`. Runs in the `tools` lane and takes a model slot for each page it reads.
 
 Result: `{ "pages", "read", "lines", "turned", "pdf": { "path", "bytes" } | null }`: the document's
 pages, how many were read, the lines laid, the turned pages left without text, and the PDF written.
@@ -1342,8 +1388,8 @@ number stickers: `{ "file": {…} }` →
 Pages of a PDF copied into new PDFs: `{ "file": {…}, "parts": [ { "pages": [1, 2], "output": { "path": "…/part 1.pdf" } }, … ] }`,
 up to 100 parts. Each part holds the pages it names, 1-based, in that order, copied as they are:
 nothing is drawn again or compressed anew. A page the PDF lacks is `invalid_request`, as is an
-`output` not named `.pdf`; anything but a PDF is `unsupported`. Each part is published only once it
-is whole. Result: `{ "parts": [ { "path", "pages", "bytes" } ] }`; `meta.producer` is
+`output` not named `.pdf`; anything but a PDF is `unsupported`, and one PDFium cannot open
+`undecodable`. Each part is published only once it is whole. Result: `{ "parts": [ { "path", "pages", "bytes" } ] }`; `meta.producer` is
 `pypdfium2/<version>`.
 
 ### 4.21g `document.assemble` _(implemented, 0.6.8)_
@@ -1966,7 +2012,7 @@ PDF's pages (`EMS_OCR_DPI`, `EMS_OCR_MIN_PAGE_CHARS`, `EMS_OCR_MAX_PAGES`), and 
 biased towards the languages the archive holds; `ems/modelworker/model_registry.py` has the
 reasoning), `EMS_MODEL_PINNED`, `EMS_MODEL_IDLE_EVICT`, `EMS_ROOM_IDLE` (how long a family may sit
 idle before it is unloaded to make room for another on the card; 30), `EMS_MODEL_MAX_RSS`, `EMS_TITANET_DEVICE`,
-`EMS_IMAGE_EMBED_MODEL` / `EMS_IMAGE_EMBED_DEVICE` / `EMS_IMAGE_EMBED_GPU_MEM_MB` (`vision.embed`), `EMS_IMAGE_EMBED_TEXT_DEVICE` (`vision.embed_text`; `cpu` by default, ~0.3 s a query, so the card keeps room for the batch families), `EMS_COPY_DETECT_DEVICE` (`fingerprint.compute`'s `sscd-*` kinds; `auto`), `EMS_TRANSNET_DEVICE` (`video.shots`; `auto`), `EMS_INPAINT_DEVICE` (`image.inpaint`'s `lama`; `auto`), `EMS_DEFECTS_DEVICE` (`image.defects`; `auto`), `EMS_DENOISE_DEVICE` (`image.denoise`; `auto`), `EMS_DEBLUR_DEVICE` (`image.deblur`; `auto`), `EMS_COLORIZE_DEVICE` (`image.colorize`; `auto`), `EMS_OCR_DEVICE` / `EMS_OCR_PHOTO_TIER` (`medium`; `small` is baked too) / `EMS_OCR_HAND_ROOT` (the handwriting recogniser's directory) / `EMS_HTR_ROOT` / `EMS_HTR_DEVICE` (the transcriber's; `auto`) / `EMS_HTR_EN_ROOT` / `EMS_HTR_EN_DEVICE` (the English transcriber's; `auto`) / `EMS_OCR_LANGUAGE_MIN_LETTERS` / `EMS_OCR_LANGUAGE_MIN_CONFIDENCE` / `EMS_OCR_MIN_LINE_SCORE` / `EMS_OCR_MAX_SIDE` (1600: the longest side the detector sees, whose arena grows with the area) / `EMS_OCR_GPU_MEM_MB` (2048 per session) (`ocr.read`; `auto`), `EMS_TEXT_EMBED_DEVICE` / `EMS_TEXT_EMBED_QUERY_DEVICE` / `EMS_TEXT_EMBED_MAX_TOKENS` (`text.embed`; documents on the card, queries on the CPU by default), …
+`EMS_IMAGE_EMBED_MODEL` / `EMS_IMAGE_EMBED_DEVICE` / `EMS_IMAGE_EMBED_GPU_MEM_MB` (`vision.embed`), `EMS_IMAGE_EMBED_TEXT_DEVICE` (`vision.embed_text`; `cpu` by default, ~0.3 s a query, so the card keeps room for the batch families), `EMS_COPY_DETECT_DEVICE` (`fingerprint.compute`'s `sscd-*` kinds; `auto`), `EMS_TRANSNET_DEVICE` (`video.shots`; `auto`), `EMS_INPAINT_DEVICE` (`image.inpaint`'s `lama`; `auto`), `EMS_DEFECTS_DEVICE` (`image.defects`; `auto`), `EMS_DENOISE_DEVICE` (`image.denoise`; `auto`), `EMS_DEBLUR_DEVICE` (`image.deblur`; `auto`), `EMS_COLORIZE_DEVICE` (`image.colorize`; `auto`), `EMS_UPSCALE_DEVICE` (`image.upscale`; `auto`), `EMS_OCR_DEVICE` / `EMS_OCR_PHOTO_TIER` (`medium`; `small` is baked too) / `EMS_OCR_HAND_ROOT` (the handwriting recogniser's directory) / `EMS_HTR_ROOT` / `EMS_HTR_DEVICE` (the transcriber's; `auto`) / `EMS_HTR_EN_ROOT` / `EMS_HTR_EN_DEVICE` (the English transcriber's; `auto`) / `EMS_OCR_LANGUAGE_MIN_LETTERS` / `EMS_OCR_LANGUAGE_MIN_CONFIDENCE` / `EMS_OCR_MIN_LINE_SCORE` / `EMS_OCR_MAX_SIDE` (1600: the longest side the detector sees, whose arena grows with the area) / `EMS_OCR_GPU_MEM_MB` (2048 per session) (`ocr.read`; `auto`), `EMS_TEXT_EMBED_DEVICE` / `EMS_TEXT_EMBED_QUERY_DEVICE` / `EMS_TEXT_EMBED_MAX_TOKENS` (`text.embed`; documents on the card, queries on the CPU by default), …
 Changing any of them is a restart.
 
 Search queries have a model worker of their own, `EMS_QUERY_WORKER` (on by default; `0` keeps

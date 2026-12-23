@@ -59,6 +59,15 @@ async def test_a_scanned_pdf_is_read_page_by_page(client, fake_worker, dirs):
     assert len([q for q in fake_worker.requests if q["op"] == "read_text"]) == 2
 
 
+async def test_a_long_scan_is_read_in_the_order_of_its_pages(client, fake_worker, dirs):
+    ro, _ = dirs
+    _scanned_pdf(ro / "scan.pdf", 10)
+    fake_worker.on("read_text", lambda req: {"text": req["paths"][0].rsplit("/", 1)[1], "lines": [], "width": 1, "height": 1, "model": "PP-OCRv6_medium"})
+    body = (await client.post("/v0/document/extract", json={"file": {"path": str(ro / "scan.pdf"), "mimetype": "application/pdf"}, "ocr": "always"})).json()
+    assert body["ok"], body
+    assert body["result"]["text"].split("\n\n") == [f"page-{number}.png" for number in range(1, 11)]
+
+
 async def test_a_busy_reader_fails_the_document_rather_than_store_it_empty(client, fake_worker, dirs):
     ro, _ = dirs
     _scanned_pdf(ro / "scan.pdf", 1)
