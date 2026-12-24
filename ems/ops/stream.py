@@ -65,6 +65,7 @@ class StreamVideo(Strict):
     box: BoxSize = Field(default_factory=lambda: BoxSize(width=1920, height=1080))
     fps: int = Field(default=30, ge=1, le=60)
     quality: int = Field(default=23, ge=0, le=51)
+    deinterlace: bool | Literal["auto"] = False
 
 
 class StreamAudio(Strict):
@@ -184,7 +185,7 @@ def stages(req: VideoStreamRequest, probe: ffprobe_tool.Probe, src: str, encoder
     video = probe.first("video")
     if video is None:
         raise EmsError(REFUSED, "the file has no picture to stream", permanent=True)
-    shape = encode.Shape(width=req.video.box.width, height=req.video.box.height, angle=req.file.angle, mirror=req.file.mirror, deinterlace=False)
+    shape = encode.Shape(width=req.video.box.width, height=req.video.box.height, angle=req.file.angle, mirror=req.file.mirror, deinterlace=req.video.deinterlace)
     seek = ["-ss", f"{req.start:g}"] if req.start > 0 else []
     maps = ["-map", f"0:{video['index']}"] + (ffprobe_tool.audio_map(probe) if req.audio is not None else [])
     sound = ["-an"] if req.audio is None else ["-c:a", "aac", "-b:a", req.audio.bitrate, "-ac", "2"]

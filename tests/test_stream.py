@@ -144,6 +144,22 @@ async def test_a_codec_nvdec_cannot_read_starts_with_the_upload(client, dirs, mo
     assert r.status_code == 200 and r.headers["ems-producer"].endswith("/h264_nvenc/upload")
 
 
+async def test_an_interlaced_video_is_deinterlaced_as_it_is_streamed(client, dirs, monkeypatch):
+    ro, _ = dirs
+    (ro / "clip.mov").write_bytes(b"video")
+    ffmpeg = FakeFfmpeg()
+    install(monkeypatch, ffmpeg)
+
+    r = await client.post("/v0/video/stream", json=body(ro, video={"deinterlace": "auto"}))
+    assert r.headers["ems-producer"].endswith("/h264_nvenc/upload")
+    chain = ffmpeg.runs[0][ffmpeg.runs[0].index("-vf") + 1]
+    assert chain.startswith("idet,yadif=deint=interlaced,scale=")
+
+    r = await client.post("/v0/video/stream", json=body(ro, video={"deinterlace": True}))
+    assert r.headers["ems-producer"].endswith("/h264_nvenc/cuda")
+    assert "yadif_cuda" in " ".join(ffmpeg.runs[1])
+
+
 async def test_no_stage_starting_is_an_error_envelope(client, dirs, monkeypatch):
     ro, _ = dirs
     (ro / "clip.mov").write_bytes(b"mov")

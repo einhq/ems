@@ -945,6 +945,8 @@ makes, which a player seeks in by asking for another segment (_0.4.4_).
 - `video.box` is a bounding box as in `video.transcode` (1920×1080 by default), and the picture
   comes out in the display frame. `fps` is a ceiling (30 by default, at most 60): a faster source is
   thinned, a slower one kept. `quality` is NVENC's `cq` for H.264 (0–51, 23 by default).
+- `video.deinterlace` (_0.6.11_) as in `video.transcode`: `true`, `"auto"`, or `false` by default.
+  `"auto"` decodes on the CPU, so it is for a video known to be interlaced.
 - `audio: null` drops the sound; otherwise it is AAC in two channels at `bitrate`.
 - `start` is where in the video the stream begins, in seconds: an input-side seek, decoded from the
   keyframe before it so the first frame is the one at `start`. The stream's own clock starts at 0
