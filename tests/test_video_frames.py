@@ -221,6 +221,33 @@ async def test_a_seek_past_the_end_is_no_frame_whatever_ffmpeg_exits(client, dir
             raise AssertionError(f"a seek past the end was not refused ({ffmpeg.__name__})")
 
 
+async def test_a_card_that_fails_at_the_first_frame_leaves_it_to_the_cpu(client, dirs, monkeypatch, tmp_path):
+    from ems.tools import run as run_tool
+
+    ro, _ = dirs
+    (ro / "v.avi").write_bytes(b"avi")
+    decodes = []
+
+    async def ffmpeg(args, *, timeout, **kw):
+        card = "-hwaccel" in args
+        decodes.append("card" if card else "cpu")
+        if card:
+            return run_tool.Completed(list(args), 187, b"", b"[mpeg4 @ 0x1] Failed to transfer data to output frame: -542398533.\n[out#0/image2 @ 0x1] Nothing was written into output file, because at least one of its streams received no packets.\n")
+        with open(args[-1], "wb") as f:
+            f.write(b"jpeg")
+        return run_tool.Completed(list(args), 0, b"", b"[Parsed_showinfo_1 @ 0x1] n:   0 pts:     24 pts_time:0.8 duration:      1\n")
+
+    monkeypatch.setattr(video, "require", lambda name: "/usr/bin/ffmpeg")
+    monkeypatch.setattr(video.ffmpeg_tool, "gpu_present", lambda: True)
+    monkeypatch.setattr(video, "run", ffmpeg)
+    taken = await video._frame_from(str(ro / "v.avi"), str(tmp_path / "frame.jpg"), start=0.0, length=1.4, filters="thumbnail=300,showinfo", tail=[], timeout=5)
+    assert (taken, decodes) == ((0.8, ""), ["card", "cpu"])
+
+    decodes.clear()
+    await video.extract_poster(client.app.state.ctx, str(ro / "v.avi"), str(tmp_path / "poster.jpg"), at=0.0, deinterlace=False)
+    assert decodes == ["card", "cpu"]
+
+
 async def test_a_failed_decode_is_the_files_fault_only_when_ffprobe_refuses_it(monkeypatch):
     from ems.tools import ffprobe
 

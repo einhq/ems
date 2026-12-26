@@ -1876,6 +1876,16 @@ def whisper(device: str, compute_type: str):
     return _get(key, load)
 
 
+def seed_whisper() -> None:
+    """Start the decoder's random numbers over, so that the same sound gives the same text.
+
+    A window whisper reads badly is decoded again at a rising temperature, which samples: unseeded,
+    noise and music are transcribed differently each time."""
+    import ctranslate2
+
+    ctranslate2.set_random_seed(0)
+
+
 def fireredvad_aed():
     """FireRedVAD's AED model (speech, singing, music) at FIREREDVAD_REVISION, on the CPU.
 

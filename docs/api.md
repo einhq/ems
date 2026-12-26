@@ -777,7 +777,8 @@ stream's duration, which can be shorter than the file's) into that many equal sp
 frame from each: `representative` the one of the span's first 300 frames nearest their average
 colour (ffmpeg's `thumbnail`), which passes over a black leader or a flash; `even` the frame at the
 span's middle. A span past the last frame gives none, so fewer may come back; a picture of unknown
-length is one span. Frames come out in the display frame `file.angle`/`file.mirror` name, with
+length is one span. Before _0.6.12_ a span the graphics card failed on, the first of an XviD AVI, gave
+none either. Frames come out in the display frame `file.angle`/`file.mirror` name, with
 square pixels (_5.5.3_); `max` bounds the longer side.
 Result: `{ "frames": [ { "path", "t" } ] }`, `t` the frame's second in the file.
 
@@ -1080,6 +1081,10 @@ face, and a person may still come back as two when the vectors are not alike eno
   keeps every sample, one standing still about one a second; both ends of every stretch it was
   seen without a break are kept, so a line never bridges a time it went unseen.
 
+An interlaced video, such as a digitised tape, is read whole from _0.6.12_ on. An earlier EMS may
+have read it as one picture, often black, for its whole length and answered no faces, or faces that are
+not in the video, on screen throughout: a caller that kept such an answer (`meta.api`) asks again.
+
 Faces come first seen first. A file with no picture shows none; one no decoder can read is
 `undecodable`. `duration` is the picture's length, the stream's own before the container's.
 
@@ -1123,6 +1128,9 @@ no letters or digits, a thank-you-for-watching or
 subtitle credit, and a transcript that is a single line in a language outside
 `EMS_WHISPER_LANGUAGES` when the decoder rated it 0.5 or more likely no speech, which is how
 its stock lines ("Thank you.", "We'll be right back.") over music come out.
+
+A stretch whisper reads badly is decoded again with some randomness, seeded the same for every
+request, so the same file with the same settings gives the same transcript on the same host.
 
 ### 4.14 `speech.diarize` _long_ _(implemented)_
 
@@ -1201,6 +1209,7 @@ detection: `box` in fractions of the display frame at `t` seconds and `embedding
 512-dim vector, for the caller to recognise. `score` is the mean probability (0..1) that the face
 is the one speaking; what counts as enough is the caller's call. A speaker with no face to score
 is left out. A file with no sound answers `speakers: []`.
+An interlaced video is read whole from _0.6.12_ on, as in _4.11a_.
 
 ### 4.16a `speech.active_speaker` _(implemented)_
 

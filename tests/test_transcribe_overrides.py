@@ -45,6 +45,7 @@ def stubbed(monkeypatch, tmp_path):
     fake_torch = types.SimpleNamespace(cuda=types.SimpleNamespace(is_available=lambda: False))
     monkeypatch.setitem(sys.modules, "torch", fake_torch)
     monkeypatch.setattr(registry, "whisper", lambda device, compute_type: FakeModel(calls))
+    monkeypatch.setattr(registry, "seed_whisper", lambda: calls.append({"vad": None, "seeded": True}))
     monkeypatch.setattr(registry, "family_lock", lambda family: nullcontext())
     monkeypatch.setattr(registry, "run_on_model_thread", lambda family, fn: fn())
     monkeypatch.setattr(registry, "WHISPER_LANGUAGE", "")
@@ -72,7 +73,7 @@ def decodes(calls):
 
 def detected(calls):
     """The settings each run gave the speech detectors."""
-    return [call["vad"] for call in calls if "vad" in call]
+    return [call["vad"] for call in calls if call.get("vad")]
 
 
 def test_defaults_come_from_the_configuration(stubbed):
@@ -92,6 +93,14 @@ def test_defaults_come_from_the_configuration(stubbed):
     assert result["duration"] == pytest.approx(3.0)
     assert result["signature"].endswith(",lang=auto:3,words=0")
     assert result["signature"] == ops.transcribe_signature()
+
+
+def test_each_decode_starts_from_the_same_seed(stubbed):
+    path, calls = stubbed
+    ops.transcribe(path)
+    ops.transcribe(path)
+    order = ["seed" if "seeded" in call else "decode" for call in calls if "seeded" in call or "vad" not in call]
+    assert order == ["seed", "decode", "seed", "decode"]
 
 
 def test_expected_language_wins_at_the_floor(stubbed, monkeypatch):

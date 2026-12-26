@@ -558,6 +558,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends chromium xvfb p
     && /opt/ffmpeg/bin/ffmpeg -hide_banner -devices | grep -q x11grab \
     && /opt/ffmpeg/bin/ffmpeg -hide_banner -devices | grep -q pulse
 
+# The two Python packages above whose release decides what EMS answers, brought to one release
+# whatever the layer above resolved, and here, after the models, so that a change rebuilds none of
+# them. OpenCV's wheel bundles the FFmpeg that reads a video's faces: 5.0's gives an interlaced
+# video as one picture, often black, for its whole length. CTranslate2 takes a new seed for
+# whisper's sampling from 4.9.3 on.
+RUN pip install --no-cache-dir --no-deps opencv-python-headless==5.1.0.95 ctranslate2==4.9.4
+
 # The user EMS runs as once its keys are read (ems/privileges.py). fusermount3 is the one program
 # that keeps its setuid bit, and nothing keeps a setgid bit: ems takes up the container's
 # capabilities through nothing else.

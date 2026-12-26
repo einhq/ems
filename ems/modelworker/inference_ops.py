@@ -54,7 +54,7 @@ def transcribe_signature(language: str | None = None, min_silence_ms: int | None
     model, where and in what precision it runs on this host, the speech detectors (Silero's
     threshold and FireRedVAD's, and the pad and silence both share), the no-speech ceiling, the
     language — pinned, or how it is detected — and whether words are returned. Beam size, the
-    conditioning flag, the credit-line filter (whisper_credits), the ceilings for a lone foreign
+    conditioning flag, the sampling's seed, the credit-line filter (whisper_credits), the ceilings for a lone foreign
     line and a short transcript, and the sparse-line rule (`is_sparse`) are constants; if one becomes configurable it goes
     in too. `device` names another place than the one the card's share puts it in now
     (`transcribe_places`).
@@ -527,6 +527,7 @@ def transcribe(file_path: str, language: str | None = None, min_silence_ms: int 
 
         # The detectors' chunks, joined, are what is decoded; faster-whisper's own VAD stays off.
         # Words are always aligned: they are what places a segment back in the file.
+        registry.seed_whisper()
         segments, info = model.transcribe(
             speech,
             beam_size=5,

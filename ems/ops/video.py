@@ -31,7 +31,8 @@ from .image import MAX_TARGETS, RenditionTarget, render_targets
 # ffmpeg's filtergraph parser.
 SQUARE_PIXELS_FILTER = r"scale=w=if(gt(sar\,1)\,trunc(iw*sar/2)*2\,iw):h=if(lt(sar\,1)\,trunc(ih/sar/2)*2\,ih),setsar=1"
 
-# What ffmpeg says when a seek lands past the last frame and the output gets nothing.
+# What ffmpeg says when a seek lands past the last frame and the output gets nothing. It says so
+# as well when the card fails at the first frame it decodes, so only the CPU's word is taken.
 NO_FRAMES_MARKER = "Nothing was written into output file"
 
 # The time of the first frame showinfo logs, in seconds from the seek point.
@@ -129,16 +130,17 @@ async def _frame_from(path: str, out: str, *, start: float, length: float | None
     rest = ["-ss", f"{start:.3f}", *window, *ffmpeg_tool.source(path), "-vf", filters, "-frames:v", "1", *tail, "-update", "1", out]
     attempts = []
     if ffmpeg_tool.gpu_present():
-        attempts.append(base + ["-hwaccel", "cuda"] + rest)
-    attempts.append(base + rest)
+        attempts.append((True, base + ["-hwaccel", "cuda"] + rest))
+    attempts.append((False, base + rest))
     error = ""
-    for args in attempts:
+    for on_card, args in attempts:
         done = await run(args, timeout=timeout)
         if done.code == 0 and os.path.isfile(out) and os.path.getsize(out) > 0:
             shown = SHOWINFO_TIME.search(done.stderr_text)
             return round(start + (float(shown.group(1)) if shown else 0.0), 3), ""
-        # A span past the end of the picture gives nothing, and will on the CPU too.
-        if NO_FRAMES_MARKER in done.stderr_text or done.code == 0:
+        # A span past the end of the picture gives nothing. An error on the card may be the card's
+        # own, so the CPU is asked.
+        if done.code == 0 or (NO_FRAMES_MARKER in done.stderr_text and not on_card):
             return None, ""
         error = done.tail()
     return None, error or "no frame produced"
@@ -213,17 +215,16 @@ async def extract_poster(ctx: Context, path: str, out: str, *, at: float, deinte
     tail = [*seek, *ffmpeg_tool.source(path), "-vf", filters, "-ss", f"{at - lead:.3f}", "-vframes", "1", "-qscale:v", "0", "-y", "-f", "image2", "-update", "1", out]
     attempts = []
     if ffmpeg_tool.gpu_present():
-        attempts.append([ffmpeg, "-v", "error", "-display_rotation", "0", "-hwaccel", "cuda"] + tail)
-    attempts.append([ffmpeg, "-v", "error", "-display_rotation", "0"] + tail)
+        attempts.append((True, [ffmpeg, "-v", "error", "-display_rotation", "0", "-hwaccel", "cuda"] + tail))
+    attempts.append((False, [ffmpeg, "-v", "error", "-display_rotation", "0"] + tail))
     last = ""
-    for args in attempts:
+    for on_card, args in attempts:
         done = await run(args, timeout=timeout)
         if done.code == 0:
             break
         # A seek past the end: every frame is decoded and dropped, the encoder sees none, and
         # ffmpeg exits with an error saying so (or exits 0 with an empty file, checked below).
-        # The same request will do the same again, so it is not worth a second decode on the CPU.
-        if NO_FRAMES_MARKER in done.stderr_text:
+        if NO_FRAMES_MARKER in done.stderr_text and not on_card:
             raise NoFrame()
         last = done.tail() or f"exit {done.code}"
     else:
