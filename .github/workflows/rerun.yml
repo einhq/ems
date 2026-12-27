@@ -1,0 +1,27 @@
+name: rerun
+
+# Runs a release's image build (image.yml) again, once, when it fails: most often a download that
+# did not answer. One that fails again is left for a person.
+on:
+  workflow_run:
+    workflows: [image]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  rerun:
+    # GitHub alone publishes: a Forgejo that runs this repository's workflows has no use for it.
+    if: >-
+      github.server_url == 'https://github.com' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.run_attempt == 1 &&
+      contains(fromJSON('["failure", "timed_out"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - run: gh run rerun "$RUN" --failed --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
