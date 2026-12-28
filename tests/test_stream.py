@@ -5,6 +5,8 @@ import asyncio
 import os
 from collections import OrderedDict
 
+import pytest
+
 from ems.ops import stream, transcode
 from ems.tools import ffprobe as ffprobe_tool
 from ems.tools import run as run_tool
@@ -273,3 +275,18 @@ async def test_a_files_probe_is_kept_across_requests_while_it_stays_the_same(tmp
     for _ in range(2):
         assert (await stream.probed(mount, str(tmp_path / "d" / "0-bad.mov"), 5)).refusal
     assert len(probed) == 5
+
+
+@pytest.mark.parametrize("encoders", [{stream.CPU_ENCODER}, {stream.GPU_ENCODER, stream.CPU_ENCODER}])
+async def test_the_cards_scaling_is_compiled_before_anyone_watches(monkeypatch, encoders):
+    ran = []
+
+    async def run(args, **_):
+        ran.append(args)
+
+    monkeypatch.setattr(stream, "_encoders", {"found": encoders})
+    monkeypatch.setattr(stream, "require", lambda name: name)
+    monkeypatch.setattr(stream, "run", run)
+    await stream.warm_up()
+    assert len(ran) == (stream.GPU_ENCODER in encoders)
+    assert all("scale_cuda" in args[args.index("-vf") + 1] and stream.GPU_ENCODER in args for args in ran)

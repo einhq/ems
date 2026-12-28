@@ -337,8 +337,10 @@ Result:
 - `decodable: false` comes with `reason` and means no decoder will ever get a frame out of these
   bytes (the container index is missing). It is a property of the file, so an op that has to
   decode it (frames, poster, audio, transcode) fails `undecodable` with `permanent: true`: when
-  its decode fails, the op asks ffprobe, and a refusal there makes the failure the file's. A
-  decode that fails on a file ffprobe reads is `tool_failed`, which a caller may retry.
+  its decode fails, the op asks ffprobe, and a refusal there makes the failure the file's. So does
+  a file without a video stream, such as a recording in a 3GP or MP4 container, for an op that
+  decodes the picture. Any other decode that fails on a file ffprobe reads is `tool_failed`, which a
+  caller may retry.
 - `sha256` is computed only when asked (`"hash": true`); it is a full read.
 - `raw.exiftool` is exiftool's numeric, ungrouped JSON (`-n -j`); `raw.ffprobe` is
   `-show_format -show_streams` JSON. Their tag names belong to those tools, but for one EMS adds
@@ -948,7 +950,9 @@ makes, which a player seeks in by asking for another segment (_0.4.4_).
   thinned, a slower one kept. `quality` is NVENC's `cq` for H.264 (0–51, 23 by default).
 - `video.deinterlace` (_0.6.11_) as in `video.transcode`: `true`, `"auto"`, or `false` by default.
   `"auto"` decodes on the CPU, so it is for a video known to be interlaced.
-- `audio: null` drops the sound; otherwise it is AAC in two channels at `bitrate`.
+- `audio: null` drops the sound; otherwise it is AAC in two channels at `bitrate`. `audio.stream`
+  (_0.6.13_) is which of the file's streams, as ffprobe numbers them (`raw.ffprobe.streams[].index` of
+  `media.probe`); the first that can be decoded without it. A stream that is no sound is `refused`.
 - `start` is where in the video the stream begins, in seconds: an input-side seek, decoded from the
   keyframe before it so the first frame is the one at `start`. The stream's own clock starts at 0
   there, or with `source_clock` (_0.4.4_) at `start` plus 10 s (_0.6.4_), so the parts of one video
@@ -956,6 +960,13 @@ makes, which a player seeks in by asking for another segment (_0.4.4_).
   part's too, and its sound starts at `start`, without the encoder's priming before it (_0.6.4_).
 - `duration` (_0.4.4_) ends the stream after that many seconds of the video; without it, it runs to
   the end.
+- `video.copy` (_0.6.13_), `false` by default, passes the picture of an H.264 video on as it is and
+  makes only the sound anew, for a player that decodes the picture but not the sound or the
+  container. `start` must be a keyframe and `start` plus `duration` another, as `video.keyframes`
+  lists them: such parts joined have each of the video's frames once. A picture marked above level 4.1
+  is marked with the level it needs instead, which may still be above it. `box`, `fps`, `quality` and
+  `deinterlace` do not apply, any other codec is `refused`, and a copy holds no encoder: at most 8
+  run at once, beside `EMS_STREAMS`.
 - `format` (_0.4.4_) is `mp4` (fragmented, the default) or `mpegts`, written with no mux delay.
 - `hints.source_codec` as in `video.transcode`.
 
@@ -971,6 +982,49 @@ pauses holds the encoder until it reads on or closes.
 Past `EMS_STREAMS` streams at once (2) a new one is `busy`: each holds an encoder for as long as
 someone watches, and a card has few encoder sessions, shared with `video.transcode`. A file with no
 picture is `refused`. `capabilities.encode.stream_encoders` lists the H.264 encoders this EMS has.
+
+### 4.6b `video.keyframes` _(implemented, 0.6.13)_
+
+`{ "file" }`. Where a video can be cut without encoding it, for `video.stream` with `video.copy`.
+Result: `{ "keyframes": [0, 10.385, …], "source", "level": 41 }`, in seconds. `source` is `index` for a Matroska
+file with one, which a few seeks read however long the film is, and `packets` for any other, which
+takes reading the whole file. `level` is the H.264 level the copy is marked with (41 for 4.1), so a caller can have the
+picture encoded for a screen that refuses a higher one; it is absent for any other codec, and when it cannot be told.
+
+### 4.6c `video.subtitles` _(implemented, 0.6.13)_
+
+What a video's subtitle track says during a part of it, for a player that is handed the text:
+
+```json
+{ "file": { "path": "…/film.mkv" }, "stream": 3, "start": 1200, "duration": 60, "language": "en" }
+```
+
+→ `{ "cues": [ { "start": 1203.28, "end": 1206.283, "text": "<i>You</i> may\nstand down." }, … ], "source": "text" }`
+
+- `stream` is which of the file's streams, as ffprobe numbers them. One that is no subtitles, or is
+  in a format not listed here, is `refused`.
+- `start` and `duration` name the part, in seconds; without `duration` it runs to the end. A cue that
+  shows during any of the part is in the answer whole, so one that crosses from a part to the next is
+  in both, and is the same in both; only a picture shown for more than ten seconds may end sooner in
+  the part before. One that began more than ten seconds before the part may be left
+  out, a minute for text the index names.
+- `text` is WebVTT's cue text: lines, `<i>`, `<b>` and `<u>` the only tags, and `&`, `<` and `>` escaped.
+  Colours, faces and places on the screen are dropped.
+- SubRip, ASS, SSA and WebVTT in Matroska, and an MP4's own text, are `source: "text"`. PGS and VobSub in
+  Matroska are pictures, read by the text reader of `ocr.read`: `source: "ocr"`, `meta.producer` names
+  it, and `language` (optional) is its hint. It reads the Latin alphabet well, Cyrillic not at all and
+  Greek badly.
+- The same pictures in files of their own are read too. A Blu-ray's `.sup` is a `file` like any other, its
+  one track `stream` 0. A DVD's `.sub` is the `file`, and the `.idx` beside it goes with it as
+  `"index": { "file": { "path": "…/film.idx" } }`: `stream` is then the `index:` of one of its tracks.
+
+A request may have 2 000 pictures of 128 million pixels in all, which is several minutes of a film and
+seldom a whole one: past that it is `refused`, and a shorter part is to be asked for. A damaged
+subtitle is left out.
+
+A Matroska file's subtitles are found by its index with a few small reads a cue. One whose index leaves
+the subtitles out has the part read through, and one with no index at all is `refused`; an MP4's are read
+whole each time, which its own table makes a small part of the file.
 
 ### 4.7 `audio.transcode` _(implemented)_
 
@@ -1018,6 +1072,7 @@ the whole recording's raw chromaprint, with Chromaprint's default algorithm (TES
 times a last value or few). One unsigned 32-bit value per 1365/11025 s (about 0.124 s). It is not a vector: two copies of a recording match once
 aligned, by the bit error rate over their overlap at the best offset. An audio too short to
 fingerprint, under about two and a half seconds, yields no `chromaprint` entry rather than an error.
+`start` and `duration` (_0.6.13_), in seconds, take a chromaprint of that part alone, reading no more of the file.
 
 ### 4.11 `faces.detect` _(implemented)_
 
@@ -1118,11 +1173,17 @@ is that averaged probability for the language chosen.
   "text": "…", "segments": [ { "start": 0.8, "end": 4.1, "text": "…", "words": [ { "start", "end", "word" } ] } ] }
 ```
 
+`start` and `duration` (_0.6.13_), in seconds, transcribe a part of the file, and only that part is read; every time
+in the answer is still on the file's clock, and its `duration` is the part's. A part past the end, or before its sound begins, has none (`audio: false`). A caller of a long file asks for it
+part by part, has what is said as it goes, and leaves the card free between them. Without `language` each part
+has its own detected. `audio.stream` (_0.6.13_) is which of the file's streams to hear, as in `video.stream`.
+
 `speech: false` comes with an empty `segments` and is a normal answer for a silent clip; a file
 with no sound track at all answers `audio: false` as well, so the two can be told apart.
 
 Lines whisper invents over silence, music or noise are left out: a segment the decoder itself
-rates as likely no speech (`EMS_WHISPER_NO_SPEECH_PROB_MAX`), one of 15 seconds or more with
+rates as likely no speech (`EMS_WHISPER_NO_SPEECH_PROB_MAX`), unless its half minute holds 25 or more
+different words decoded with confidence, as speech over music does; one of 15 seconds or more with
 fewer than 0.4 words a second that the decoder rates 0.45 or more likely no speech, a line with
 no letters or digits, a thank-you-for-watching or
 subtitle credit, and a transcript that is a single line in a language outside

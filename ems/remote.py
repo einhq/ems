@@ -183,10 +183,12 @@ class Mounts:
                 env["EMS_FILES_SECRET"] = endpoint.secret
             process = await asyncio.create_subprocess_exec(
                 "sshfs", f"{endpoint.host}:/", point, "-f",
-                # Attributes are asked for at every open, so a file that changed is never read from the
-                # page cache (auto_cache keeps it while size and mtime stay the same). sshfs reads 64 KiB
-                # at a time with max_read raised, 32 KiB without.
-                "-o", f"ssh_command={CONNECT},max_conns={CONNECTIONS},max_read=262144,rw,cache=no,auto_cache,attr_timeout=0,entry_timeout=0,negative_timeout=0",
+                # A name is looked up at every open, and its attributes with it, so a file that changed is
+                # never read from the page cache (auto_cache keeps it while size and mtime stay the
+                # same). sshfs reads 64 KiB at a time with max_read raised, 32 KiB without. An open file's attributes hold for a
+                # second: with none held the kernel asks for them at every read, and the answer for a
+                # file the caller has on a distant disk waits behind the bytes on their way from it.
+                "-o", f"ssh_command={CONNECT},max_conns={CONNECTIONS},max_read=262144,rw,cache=no,auto_cache,attr_timeout=1,entry_timeout=0,negative_timeout=0",
                 stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
                 start_new_session=True, env=env,
             )

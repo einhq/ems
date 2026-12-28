@@ -266,6 +266,44 @@ async def test_a_failed_decode_is_the_files_fault_only_when_ffprobe_refuses_it(m
     assert error.code.name == "tool_failed" and not error.permanent
 
 
+async def test_a_picture_asked_of_a_file_without_one_is_undecodable(client, dirs, monkeypatch):
+    from ems.tools import ffprobe
+    from ems.tools import run as run_tool
+
+    ro, rw = dirs
+    (ro / "memo.m4a").write_bytes(b"3gp")
+    streams = [{"codec_type": "audio", "codec_name": "aac", "sample_rate": "48000", "channels": 1}]
+
+    async def probed(path, *, timeout):
+        return ffprobe.Probe({"streams": streams, "format": {"duration": "4.9"}}, None)
+
+    async def ffmpeg(args, *, timeout, **kw):
+        return run_tool.Completed(list(args), 234, b"", b"[out#0/image2 @ 0x1] Output file does not contain any stream\n")
+
+    monkeypatch.setattr(ffprobe, "probe", probed)
+    monkeypatch.setattr(video, "require", lambda name: "/usr/bin/ffmpeg")
+    monkeypatch.setattr(video, "run", ffmpeg)
+    file = {"path": str(ro / "memo.m4a")}
+    asks = (
+        ("poster", {"file": file, "targets": [{"output": {"path": str(rw / "x.avif")}, "box": {"width": 10}}]}),
+        ("frames", {"file": file, "count": 8, "output": {"dir": str(rw / "frames")}}),
+    )
+    for op, body in asks:
+        r = await client.post(f"/v0/video/{op}", json=body)
+        assert r.status_code == 422, r.json()
+        assert r.json()["error"] == {"code": "undecodable", "message": "no video stream", "permanent": True}
+
+    # With a picture in the file the failure is the moment's.
+    streams.append({"codec_type": "video", "codec_name": "h264"})
+    for op, body in asks:
+        r = await client.post(f"/v0/video/{op}", json=body)
+        assert r.json()["error"]["code"] == "tool_failed"
+
+    # What only decodes the sound is not failed for the picture.
+    streams.pop()
+    assert (await ffprobe.decode_failure(file["path"], "x", timeout=5)).code.name == "tool_failed"
+
+
 async def test_count_spreads_the_frames_over_the_whole_picture(client, dirs, monkeypatch, tmp_path):
     from ems.ops.video import extract_frames
     from ems.streaming import Progress

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import fnmatch
 import os
 import sys
@@ -18,7 +19,7 @@ from .card import CardArbiter, CardBudget
 from .config import Settings
 from .context import Context
 from .errors import INTERNAL, INVALID_REQUEST, OP_NOT_SERVED, EmsError
-from .ops import audio, colorize, copy_tags, damage, deblur, defects, denoise, document, document_batch, document_edit, document_page, document_scan, document_searchable, faces, fingerprint, image, inpaint, media, ocr, pages, shots, speech, storyboard, stream, system, text, transcode, transcodes, unfade, upscale, video, vision, watches
+from .ops import audio, colorize, copy_tags, damage, deblur, defects, denoise, document, document_batch, document_edit, document_page, document_scan, document_searchable, faces, fingerprint, image, inpaint, keyframes, media, ocr, pages, shots, speech, storyboard, stream, subtitles, system, text, transcode, transcodes, unfade, upscale, video, vision, watches
 from .remote import Mounts, open_live, open_written
 from .tools.audio import AudioCache
 from .tools.exiftool import ExifTool
@@ -29,7 +30,7 @@ from .transcodes import Transcodes
 from .watches import Watches, ffmpeg_crop, ffmpeg_frames
 from .worker import QUERY_FAMILIES, Worker
 
-OP_MODULES = (media, image, copy_tags, unfade, inpaint, defects, damage, denoise, deblur, colorize, upscale, video, storyboard, shots, audio, transcode, stream, fingerprint, document, document_batch, document_edit, document_page, document_scan, document_searchable, ocr, faces, speech, vision, text, watches, pages, transcodes)
+OP_MODULES = (media, image, copy_tags, unfade, inpaint, defects, damage, denoise, deblur, colorize, upscale, video, storyboard, shots, audio, transcode, stream, keyframes, subtitles, fingerprint, document, document_batch, document_edit, document_page, document_scan, document_searchable, ocr, faces, speech, vision, text, watches, pages, transcodes)
 
 
 def log(message: str) -> None:
@@ -208,9 +209,13 @@ def create_app(
             if query_worker is not None:
                 await query_worker.start()
         await ctx.card.start()
+        warming = asyncio.create_task(stream.warm_up()) if start_worker else None
         try:
             yield
         finally:
+            if warming is not None:
+                warming.cancel()
+                await asyncio.gather(warming, return_exceptions=True)
             await ctx.watches.stop()
             await ctx.pages.stop()
             await ctx.transcodes.stop()

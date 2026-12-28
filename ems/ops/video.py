@@ -101,7 +101,7 @@ async def extract_frames(ctx: Context, path: str, out_dir: str, *, at: list[floa
         await progress.emit("frames", fraction=(index + 1) / (n if span else 1))
     if frames:
         return frames
-    raise await ffprobe_tool.decode_failure(path, f"ffmpeg frame extraction failed: {last or 'no frames produced'}", timeout=timeout)
+    raise await ffprobe_tool.decode_failure(path, f"ffmpeg frame extraction failed: {last or 'no frames produced'}", timeout=timeout, picture=True)
 
 
 async def picture_seconds(path: str, *, timeout: float) -> float | None:
@@ -228,7 +228,7 @@ async def extract_poster(ctx: Context, path: str, out: str, *, at: float, deinte
             raise NoFrame()
         last = done.tail() or f"exit {done.code}"
     else:
-        raise await ffprobe_tool.decode_failure(path, f"ffmpeg frame extraction failed: {last}", timeout=timeout)
+        raise await ffprobe_tool.decode_failure(path, f"ffmpeg frame extraction failed: {last}", timeout=timeout, picture=True)
     if not os.path.isfile(out) or os.path.getsize(out) == 0:
         raise NoFrame()
 

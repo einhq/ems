@@ -136,7 +136,7 @@ async def storyboard(ctx: Context, req: StoryboardRequest, progress: Progress) -
                     break
                 last = done.tail() or f"exit {done.code}"
             else:
-                raise await ffprobe_tool.decode_failure(path, f"ffmpeg storyboard failed: {last}", timeout=timeout)
+                raise await ffprobe_tool.decode_failure(path, f"ffmpeg storyboard failed: {last}", timeout=timeout, picture=True)
             await progress.emit("render")
             rendered = await render_targets(ctx, sheet, 0, False, [RenditionTarget(output=req.output)])
         finally:

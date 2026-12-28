@@ -5,14 +5,16 @@ import asyncio
 import pytest
 
 from ems.tools import audio as audio_tool
+from ems.tools import ffmpeg as ffmpeg_tool
+from ems.tools.run import Completed
 
 
 @pytest.fixture
 def fake_extract(monkeypatch):
     calls = []
 
-    async def extract(path, out, *, timeout, sample_rate=16000, channels=1):
-        calls.append(path)
+    async def extract(path, out, *, timeout, sample_rate=16000, channels=1, part=ffmpeg_tool.WHOLE):
+        calls.append(path if part == ffmpeg_tool.WHOLE else (path, part))
         await asyncio.sleep(0.05)
         if path.endswith("silent.mp4"):
             return False
@@ -98,6 +100,52 @@ async def test_silent_file_is_cached_as_no_audio(client, fake_worker, dirs, fake
         assert r.json()["result"] == {"speech": False, "audio": False, "text": "", "segments": [], "duration": 0.0}
     assert fake_extract == [str(ro / "silent.mp4")]
     assert fake_worker.requests == []
+
+
+async def test_a_part_of_one_sound_is_told_on_the_files_clock(client, fake_worker, dirs, fake_extract):
+    ro, _ = dirs
+    film = str(ro / "film.mkv")
+    (ro / "film.mkv").write_bytes(b"mkv")
+    fake_worker.on("transcribe", lambda req: {
+        "speech": True, "text": "Ahoy.", "duration": 300.0, "model": "whisper",
+        "segments": [{"start": 1.5, "end": 2.25, "text": "Ahoy.", "words": [{"start": 1.5, "end": 2.25, "word": " Ahoy."}]}],
+    })
+    for start in (600, 900, 600):
+        r = await client.post("/v0/speech/transcribe", json={"file": {"path": film}, "audio": {"stream": 2}, "start": start, "duration": 300})
+        assert r.status_code == 200, r.json()
+        [segment] = r.json()["result"]["segments"]
+        assert (segment["start"], segment["end"]) == (start + 1.5, start + 2.25)
+        assert segment["words"] == [{"start": start + 1.5, "end": start + 2.25, "word": " Ahoy."}]
+    assert fake_extract == [(film, ffmpeg_tool.SoundPart(2, start, 300)) for start in (600, 900)]
+
+
+async def test_a_part_is_sought_and_cut_from_the_stream_named(monkeypatch, tmp_path):
+    ran = []
+
+    async def fake_run(args, *, timeout):
+        ran.append(args)
+        (tmp_path / "out.wav").write_bytes(b"\0" * 1000)
+        return Completed(args, 0, b"", b"")
+
+    async def fake_probe(path, *, timeout):
+        return ffmpeg_tool.Probe({"streams": [{"index": n, "codec_type": kind, "sample_rate": "48000", "channels": 2} for n, kind in enumerate(["video", "audio", "audio"])]}, None)
+
+    monkeypatch.setattr(ffmpeg_tool, "require", lambda name: name)
+    monkeypatch.setattr(ffmpeg_tool, "run", fake_run)
+    monkeypatch.setattr(ffmpeg_tool, "probe", fake_probe)
+    out = str(tmp_path / "out.wav")
+    assert await ffmpeg_tool.extract_audio("film.mkv", out, timeout=1, part=ffmpeg_tool.SoundPart(2, 600, 300))
+    [args] = ran
+    before = args[: args.index("-i")]
+    assert before[before.index("-ss") + 1] == "600.000" and before[before.index("-t") + 1] == "300.000"
+    assert args[args.index("-map") + 1] == "0:2"
+    await ffmpeg_tool.extract_audio("film.mkv", out, timeout=1)
+    await ffmpeg_tool.extract_audio("film.mkv", out, timeout=1, part=ffmpeg_tool.SoundPart(None, 0, 300))
+    first = ran.pop()
+    assert first[first.index("-ss") + 1] == "0.000" and "-af" in first
+    assert not {"-ss", "-t", "-af"} & set(ran[1]) and ran[1][ran[1].index("-map") + 1] == "0:1"
+    with pytest.raises(ffmpeg_tool.EmsError, match="stream 0 is no sound"):
+        await ffmpeg_tool.extract_audio("film.mkv", out, timeout=1, part=ffmpeg_tool.SoundPart(0))
 
 
 async def test_concurrent_requests_share_one_extraction(tmp_path, fake_extract):

@@ -80,7 +80,11 @@ async def test_a_recording_gets_its_chromaprint_and_no_model_runs(client, fake_w
     ro, _ = dirs
     (ro / "a.m4a").write_bytes(b"m4a")
 
+    ran = []
+    channels = 2
+
     async def fake_run(args, *, timeout):
+        ran.append(args)
         assert args[0] == "ffmpeg" and args[args.index("-f") + 1] == "chromaprint"
         assert args[args.index("-map") + 1] == "0:1"
         return Completed(args, 0, struct.pack("<3I", 1, 2, 3), b"")
@@ -89,7 +93,7 @@ async def test_a_recording_gets_its_chromaprint_and_no_model_runs(client, fake_w
         # A cover picture first, the sound second.
         return fingerprint.ffprobe_tool.Probe({"streams": [
             {"index": 0, "codec_type": "video", "codec_name": "mjpeg"},
-            {"index": 1, "codec_type": "audio", "codec_name": "aac", "sample_rate": "44100", "channels": 2},
+            {"index": 1, "codec_type": "audio", "codec_name": "aac", "sample_rate": "44100", "channels": channels},
         ]}, None)
 
     async def fake_producer(*names):
@@ -105,6 +109,14 @@ async def test_a_recording_gets_its_chromaprint_and_no_model_runs(client, fake_w
     assert body["result"] == {"fingerprints": [{"kind": "chromaprint", "label": "primary", "fingerprint": [1, 2, 3]}]}
     assert body["meta"]["producer"] == "ffmpeg/1"
     assert fake_worker.requests == []
+    assert "-ss" not in ran[0]
+    r = await client.post("/v0/fingerprint/compute", json={"file": {"path": str(ro / "a.m4a"), "mimetype": "audio/mp4"}, "start": 30, "duration": 600})
+    assert r.status_code == 200, r.json()
+    assert ran[1][ran[1].index("-ss") + 1] == "30.000" and ran[1][ran[1].index("-t") + 1] == "600.000"
+    assert "-ac" not in ran[1]
+    channels = 6
+    r = await client.post("/v0/fingerprint/compute", json={"file": {"path": str(ro / "a.m4a"), "mimetype": "audio/mp4"}})
+    assert r.status_code == 200 and ran[2][ran[2].index("-ac") + 1] == "2"
 
 
 async def test_a_kind_that_does_not_fit_the_file_is_refused(client, fake_worker, dirs):

@@ -86,7 +86,7 @@ async def decode(ctx: Context, path: str, scratch: str, *, gpu: bool, cpu_allowe
         if done.code == 0 and os.path.isfile(frames) and os.path.getsize(frames) >= FRAME_BYTES and os.path.isfile(times):
             return frames, await asyncio.to_thread(frame_times, times), chain
         last = done.tail() or f"exit {done.code}"
-    raise await ffprobe_tool.decode_failure(path, f"ffmpeg shot decode failed: {last}", timeout=ctx.settings.tool_stall_seconds)
+    raise await ffprobe_tool.decode_failure(path, f"ffmpeg shot decode failed: {last}", timeout=ctx.settings.tool_stall_seconds, picture=True)
 
 
 async def shots(ctx: Context, req: ShotsRequest, progress: Progress) -> Outcome:

@@ -1,7 +1,7 @@
 """`fingerprint.compute` — fingerprints for finding copies: SSCD for pictures and frames, chromaprint for sound.
 
 An SSCD descriptor is a unit vector, so a vector store answers near-duplicate queries by cosine
-similarity; a picture's is taken in its display frame. A chromaprint is the whole recording's
+similarity; a picture's is taken in its display frame. A chromaprint is the whole recording's, or a part's,
 sequence of 32-bit values, one per ~0.124 s: two copies match only once aligned, which is the
 caller's to do.
 """
@@ -13,6 +13,7 @@ import struct
 from typing import Literal
 
 from fastapi import APIRouter, Request
+from pydantic import Field
 
 from .. import remote
 from ..context import Context
@@ -39,6 +40,8 @@ VIDEO_KEYFRAMES = 8
 class FingerprintRequest(WithOptions):
     file: FileRef
     kinds: list[Kind] | None = None
+    start: float = Field(default=0, ge=0)
+    duration: float | None = Field(default=None, gt=0)
 
 
 def _entry(kind: str, vector: list[float], label: str) -> dict:
@@ -74,12 +77,15 @@ def parse_raw_fingerprint(raw: bytes) -> list[int]:
     return list(struct.unpack(f"<{len(raw) // 4}I", raw[: len(raw) // 4 * 4]))
 
 
-async def chromaprint(ctx: Context, path: str) -> list[dict]:
-    # The whole recording, with Chromaprint's default algorithm, as `fpcalc -raw -length 0` takes
+async def chromaprint(ctx: Context, path: str, part: ffmpeg_tool.SoundPart = ffmpeg_tool.WHOLE) -> list[dict]:
+    # The whole recording or the part, with Chromaprint's default algorithm, as `fpcalc -raw -length 0` takes
     # it, from the sound `Probe.audio` picks.
     probed = await ffprobe_tool.probe(path, timeout=ctx.settings.tool_stall_seconds)
+    # The muxer takes no more than two channels.
+    sound = probed.audio()
+    mixed = ["-ac", "2"] if sound and (ffprobe_tool.number(sound.get("channels")) or 0) > 2 else []
     done = await run(
-        [require("ffmpeg"), "-nostdin", "-v", "error", *ffmpeg_tool.source(path), *ffprobe_tool.audio_map(probed), "-f", "chromaprint", "-fp_format", "raw", "-"],
+        [require("ffmpeg"), "-nostdin", "-v", "error", *part.input(path), *ffmpeg_tool.sound_map(probed, part), *part.aligned(), *mixed, "-f", "chromaprint", "-fp_format", "raw", "-"],
         timeout=ctx.settings.tool_stall_seconds,
     )
     if done.code != 0:
@@ -114,7 +120,7 @@ async def compute(ctx: Context, req: FingerprintRequest, progress: Progress) -> 
         else:
             await progress.emit("chromaprint")
             async with ctx.admission.slot("tools", interactive=req.options.interactive):
-                prints = await chromaprint(ctx, path)
+                prints = await chromaprint(ctx, path, ffmpeg_tool.SoundPart(None, req.start, req.duration))
             model = None
             tools.append("ffmpeg")
         fingerprints += prints

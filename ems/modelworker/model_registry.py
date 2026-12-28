@@ -189,6 +189,13 @@ AED_PIECE_SECONDS = 120
 # Set to 1 to disable.
 WHISPER_NO_SPEECH_PROB_MAX = float(os.environ.get('CFG_WHISPER_NO_SPEECH_PROB_MAX', '0.8'))
 
+# The score is of a window of half a minute, and speech over music, an engine or a radio's hiss gets
+# 0.8-0.9 as well. What whisper invents is a line or two, or the same one over and over; a window
+# with this many different words, decoded this surely, was said or sung whatever the score: in 36
+# minutes of three films each of the 15 windows rated 0.6 or more with so many words was, at -0.14 to -0.27 (EIN-2509).
+WHISPER_FULL_WINDOW_WORDS = 25
+WHISPER_FULL_WINDOW_LOGPROB_MIN = -0.5
+
 # A tighter ceiling for a transcript that is one line in a language WHISPER_LANGUAGES does not
 # list. Over music or noise whisper writes a single stock line ("Thank you.", "We'll be right
 # back.", "Спасибо.") or a snatch of a song's lyrics, in whatever language it guessed; on fry's

@@ -82,12 +82,13 @@ async def probe(path: str, *, timeout: float) -> Probe:
         raise EmsError(TOOL_FAILED, "ffprobe returned unparseable JSON") from exc
 
 
-async def decode_failure(path: str, message: str, *, timeout: float) -> EmsError:
+async def decode_failure(path: str, message: str, *, timeout: float, picture: bool = False) -> EmsError:
     """The error for a decode that failed: whose fault it was, asked of ffprobe.
 
-    When ffprobe cannot read the file either, the bytes are the problem and will be on every
-    retry — `undecodable`, permanent. Otherwise the file is readable and something else went
-    wrong (a decoder, the card, the moment) — `tool_failed`, which a caller may retry.
+    When ffprobe cannot read the file either, or finds no video stream in it where the op decodes
+    the `picture`, the bytes are the problem and will be on every retry — `undecodable`, permanent.
+    Otherwise the file is readable and something else went wrong (a decoder, the card, the
+    moment) — `tool_failed`, which a caller may retry.
     """
     try:
         probed = await probe(path, timeout=timeout)
@@ -95,6 +96,8 @@ async def decode_failure(path: str, message: str, *, timeout: float) -> EmsError
         return EmsError(TOOL_FAILED, message)
     if probed.refusal:
         return EmsError(UNDECODABLE, f"{message}: {probed.refusal}")
+    if picture and probed.first("video") is None:
+        return EmsError(UNDECODABLE, "no video stream")
     return EmsError(TOOL_FAILED, message)
 
 

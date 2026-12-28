@@ -18,6 +18,7 @@ from .. import remote
 from ..context import Context
 from ..schemas import Box, FileRef, Strict, WithOptions
 from ..streaming import Outcome, Progress, run_op
+from ..tools.ffmpeg import WHOLE, SoundPart
 from ._models import model_slot
 from .faces import PRODUCER as FACES_PRODUCER
 from ._voices import METHOD as VOICES_METHOD
@@ -53,11 +54,18 @@ class Vad(Strict):
     min_silence_ms: int | None = Field(default=None, ge=0)
 
 
+class SoundTrack(Strict):
+    stream: int | None = Field(default=None, ge=0)
+
+
 class TranscribeRequest(WithOptions):
     file: FileRef
     language: str | None = Field(default=None, min_length=2, max_length=3)
     vad: Vad | None = None
     word_timestamps: bool | None = None
+    audio: SoundTrack | None = None
+    start: float = Field(default=0, ge=0)
+    duration: float | None = Field(default=None, gt=0)
 
 
 class DiarizeRequest(WithOptions):
@@ -91,14 +99,14 @@ class ActiveSpeakersRequest(WithOptions):
 
 
 @asynccontextmanager
-async def extracted_audio(ctx: Context, path: str, progress: Progress):
-    """The file's sound as a cached WAV, or None when it has none. Held for the block's duration."""
+async def extracted_audio(ctx: Context, path: str, progress: Progress, part: SoundPart = WHOLE):
+    """The file's sound, or a part of it, as a cached WAV, or None when it has none. Held for the block's duration."""
     await progress.emit("extract-audio")
-    wav = await ctx.audio.acquire(path)
+    wav = await ctx.audio.acquire(path, part)
     try:
         yield wav
     finally:
-        ctx.audio.release(path)
+        ctx.audio.release(path, part)
 
 
 def _silent_transcript() -> dict:
@@ -106,10 +114,19 @@ def _silent_transcript() -> dict:
     return {"speech": False, "audio": False, "text": "", "segments": [], "duration": 0.0}
 
 
+def _later(segment: dict, by: float) -> dict:
+    """A segment of a part that starts `by` seconds into the file, on the file's clock."""
+    moved = {**segment, "start": round(segment["start"] + by, 3), "end": round(segment["end"] + by, 3)}
+    if segment.get("words"):
+        moved["words"] = [_later(word, by) for word in segment["words"]]
+    return moved
+
+
 async def transcribe(ctx: Context, req: TranscribeRequest, progress: Progress) -> Outcome:
     path = remote.input(req.file.path)
+    part = SoundPart(req.audio.stream if req.audio else None, req.start, req.duration)
     async with model_slot(ctx, req.options):
-        async with extracted_audio(ctx, path, progress) as wav:
+        async with extracted_audio(ctx, path, progress, part) as wav:
             if wav is None:
                 return Outcome(_silent_transcript(), producer="none")
             payload: dict = {"path": wav}
@@ -125,7 +142,7 @@ async def transcribe(ctx: Context, req: TranscribeRequest, progress: Progress) -
         "speech": bool(raw.get("speech")),
         "audio": True,
         "text": raw.get("text") or "",
-        "segments": raw.get("segments") or [],
+        "segments": [_later(s, req.start) if req.start else s for s in raw.get("segments") or []],
         "duration": float(raw.get("duration") or 0.0),
     }
     if raw.get("language"):

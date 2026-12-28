@@ -4,7 +4,7 @@ Every speech op wants the same WAV, and a caller working through one recording a
 times: a diarization, then a voiceprint per turn, then an active-speaker score per turn — a
 long recording is hundreds of requests. Extracting per request would decode the whole file
 each time, so extractions are cached in scratch, keyed on the file's identity (real path, size,
-mtime), shared between concurrent requests for the same file, and dropped after `ttl` seconds
+mtime) and the part of it, shared between concurrent requests for the same file, and dropped after `ttl` seconds
 of disuse or when the cache outgrows its budget.
 
 A file with no audio stream is cached as `None` too: asking ffmpeg again would not change the
@@ -41,9 +41,9 @@ class AudioCache:
         self._sweeper: asyncio.Task | None = None
 
     @staticmethod
-    def key_of(path: str) -> tuple:
+    def key_of(path: str, part: ffmpeg_tool.SoundPart = ffmpeg_tool.WHOLE) -> tuple:
         st = os.stat(path)
-        return (os.path.realpath(path), st.st_size, st.st_mtime_ns)
+        return (os.path.realpath(path), st.st_size, st.st_mtime_ns, part)
 
     async def start(self) -> None:
         shutil.rmtree(self.dir, ignore_errors=True)
@@ -56,22 +56,22 @@ class AudioCache:
             await asyncio.gather(self._sweeper, return_exceptions=True)
         shutil.rmtree(self.dir, ignore_errors=True)
 
-    async def acquire(self, path: str) -> str | None:
-        """The WAV for `path`, or None when it has no audio. Pair with `release`."""
-        key = self.key_of(path)
+    async def acquire(self, path: str, part: ffmpeg_tool.SoundPart = ffmpeg_tool.WHOLE) -> str | None:
+        """The WAV for `path`, or for a part of it, or None when it has no audio. Pair with `release`."""
+        key = self.key_of(path, part)
         lock = self.locks.setdefault(key, asyncio.Lock())
         async with lock:
             entry = self.entries.get(key)
             if entry is None:
-                entry = await self._extract(key, path)
+                entry = await self._extract(key, path, part)
                 self.entries[key] = entry
             entry.users += 1
             entry.last_used = time.monotonic()
             return entry.wav
 
-    def release(self, path: str) -> None:
+    def release(self, path: str, part: ffmpeg_tool.SoundPart = ffmpeg_tool.WHOLE) -> None:
         try:
-            key = self.key_of(path)
+            key = self.key_of(path, part)
         except FileNotFoundError:
             return
         entry = self.entries.get(key)
@@ -79,11 +79,11 @@ class AudioCache:
             entry.users = max(0, entry.users - 1)
             entry.last_used = time.monotonic()
 
-    async def _extract(self, key: tuple, path: str) -> Entry:
+    async def _extract(self, key: tuple, path: str, part: ffmpeg_tool.SoundPart) -> Entry:
         os.makedirs(self.dir, exist_ok=True)
         name = f"{abs(hash(key)):x}-{os.getpid()}-{int(time.time() * 1000)}.wav"
         wav = os.path.join(self.dir, name)
-        has_audio = await ffmpeg_tool.extract_audio(path, wav, timeout=self.timeout)
+        has_audio = await ffmpeg_tool.extract_audio(path, wav, timeout=self.timeout, part=part)
         if not has_audio:
             try:
                 os.remove(wav)

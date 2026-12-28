@@ -11,6 +11,7 @@ must not drag in torch.
 """
 
 import os
+import re
 import sys
 import time
 
@@ -238,6 +239,16 @@ def is_sparse(seconds: float, text: str, no_speech: float | None) -> bool:
         len(text.split()) / seconds < registry.WHISPER_SPARSE_WORDS_PER_SECOND
         and no_speech >= registry.WHISPER_SPARSE_NO_SPEECH_PROB_MIN
     )
+
+
+def full_windows(segments: list) -> set:
+    """The windows, by their `seek`, that hold too many different words, decoded too surely, to be
+    invented, however likely the decoder rates them no speech (WHISPER_FULL_WINDOW_*)."""
+    words: dict = {}
+    for segment in segments:
+        if segment.avg_logprob >= registry.WHISPER_FULL_WINDOW_LOGPROB_MIN:
+            words.setdefault(segment.seek, set()).update(re.findall(r"\w+", segment.text.lower()))
+    return {seek for seek, said in words.items() if len(said) >= registry.WHISPER_FULL_WINDOW_WORDS}
 
 
 def is_short_and_unsure(texts: list[str], no_speech: list) -> bool:
@@ -540,13 +551,15 @@ def transcribe(file_path: str, language: str | None = None, min_silence_ms: int 
         # not a subtitle, and an empty chunk is not worth a vector. So are segments the
         # decoder rated as almost certainly not speech, and the lines it invents over noise
         # — those are its hallucinations, and they read as sentences, which is exactly why
-        # they must not reach search. `segments` is a generator: the loop runs the decoder.
+        # they must not reach search. `segments` is a generator: listing it runs the decoder.
         prepared = time.monotonic()
+        segments = list(segments)
+        full = full_windows(segments)
         out = []
         scores = []
         for segment in segments:
             no_speech = getattr(segment, "no_speech_prob", None)
-            if no_speech is not None and no_speech >= registry.WHISPER_NO_SPEECH_PROB_MAX:
+            if no_speech is not None and no_speech >= registry.WHISPER_NO_SPEECH_PROB_MAX and segment.seek not in full:
                 continue
             if is_sparse(segment.end - segment.start, segment.text, no_speech) or is_credit_line(segment.text):
                 continue

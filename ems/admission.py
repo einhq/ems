@@ -75,6 +75,7 @@ OP_FAMILIES = {
     "image.colorize": "colorize",
     "image.upscale": "upscale",
     "ocr.read": "ocr",
+    "video.subtitles": "ocr",
 }
 
 

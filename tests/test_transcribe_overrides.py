@@ -24,6 +24,8 @@ class FakeSegment:
     def __init__(self, start, end, text, words=None):
         self.start, self.end, self.text = start, end, text
         self.no_speech_prob = 0.1
+        self.avg_logprob = -0.2
+        self.seek = 0
         self.words = words
 
 
@@ -320,6 +322,28 @@ def test_sparse_and_letterless_lines_are_dropped(stubbed, monkeypatch):
 
     monkeypatch.setattr(FakeModel, "transcribe", transcribe)
     assert [s["text"] for s in ops.transcribe(path)["segments"]] == ["Ja!", "0-3"]
+
+
+@pytest.mark.parametrize("lines, logprob, kept", [
+    ([f"ord{n} till ord{n + 1}" for n in range(0, 60, 2)], -0.15, True),  # someone speaking over music
+    ([f"ord{n} till ord{n + 1}" for n in range(0, 60, 2)], -0.9, False),  # a guess
+    (["Tack för att ni har tittat på den här filmen."] * 8, -0.15, False),  # one line over and over
+    (["Vi ses igen nästa vecka."], -0.15, False),  # an invented line
+])
+def test_a_window_full_of_different_words_is_speech_whatever_its_score(stubbed, monkeypatch, lines, logprob, kept):
+    path, _ = stubbed
+
+    def transcribe(self, source, **kwargs):
+        segments = [FakeSegment(float(i), i + 1.0, text) for i, text in enumerate(lines)]
+        for segment in segments:
+            segment.no_speech_prob, segment.avg_logprob = 0.92, logprob
+        # Another window, rated so too, is judged by its own words.
+        other = FakeSegment(60.0, 61.0, "Hej då allihop")
+        other.no_speech_prob, other.seek = 0.92, 3000
+        return iter([*segments, other]), types.SimpleNamespace(language="sv", language_probability=0.9, duration=90.0)
+
+    monkeypatch.setattr(FakeModel, "transcribe", transcribe)
+    assert len(ops.transcribe(path)["segments"]) == (len(lines) if kept else 0)
 
 
 def test_no_speech_found_means_no_decode(stubbed, monkeypatch):
