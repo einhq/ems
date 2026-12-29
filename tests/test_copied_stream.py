@@ -1,4 +1,4 @@
-"""`video.stream` with `copy`, and `video.keyframes`: with ffmpeg itself where it is, on a made-up film
+"""`video.stream` with `copy` or without a picture, and `video.keyframes`: with ffmpeg itself where it is, on a made-up film
 of H.264 with B-frames and AC-3 sound."""
 
 import io
@@ -100,6 +100,36 @@ async def test_the_level_said_is_the_one_a_copy_is_marked_with(film, tmp_path):
         [(_, args)] = stream.stages(req, await ffprobe_tool.probe(str(path), timeout=30), str(path), set())
         (tmp_path / "copy.ts").write_bytes(subprocess.run(args, capture_output=True, check=True).stdout)
         assert (await ffprobe_tool.probe(str(tmp_path / "copy.ts"), timeout=30)).first("video")["level"] == said[path.name]
+
+
+@needs_ffmpeg
+async def test_the_sound_alone_joins_without_a_gap(film, tmp_path):
+    probe = await ffprobe_tool.probe(str(film), timeout=30)
+    sounds = []
+    for n, start in enumerate((0, 7, 14)):
+        req = stream.VideoStreamRequest.model_validate({"file": {"path": str(film)}, "video": None, "start": start, "duration": 7 if start < 14 else None, "source_clock": True, "format": "mpegts"})
+        [(ran, args)] = stream.stages(req, probe, str(film), set())
+        assert ran == "sound"
+        part = tmp_path / f"{n}.ts"
+        part.write_bytes(subprocess.run(args, capture_output=True, check=True).stdout)
+        assert (await ffprobe_tool.probe(str(part), timeout=30)).first("video") is None
+        sounds.append(packets(part, "a"))
+        assert sounds[-1][0] == pytest.approx(start + stream.CLOCK_LEAD, abs=2 * stream.AAC_FRAME)
+    for before, after in zip(sounds, sounds[1:]):
+        assert after[0] - before[-1] == pytest.approx(stream.AAC_FRAME, abs=stream.AAC_FRAME / 2)
+    assert sounds[-1][-1] == pytest.approx(20 + stream.CLOCK_LEAD, abs=0.1)
+
+
+async def test_the_sound_alone_needs_no_encoder(client, dirs, monkeypatch):
+    ro, _ = dirs
+    (ro / "clip.mov").write_bytes(b"mov")
+    install(monkeypatch, ffmpeg := FakeFfmpeg(), encoders="")
+    r = await client.post("/v0/video/stream", json=body(ro, video=None, start=8, duration=4))
+    assert r.status_code == 200 and r.headers["ems-producer"].endswith("/sound")
+    assert [arg for at, arg in enumerate(ffmpeg.runs[0]) if ffmpeg.runs[0][at - 1] == "-map"] == ["0:1"]
+    install(monkeypatch, FakeFfmpeg(), probe=fake_probe(audio=False))
+    r = await client.post("/v0/video/stream", json=body(ro, video=None))
+    assert r.json()["error"]["code"] == "refused"
 
 
 async def test_a_copy_needs_no_encoder_and_holds_none(client, dirs, monkeypatch):

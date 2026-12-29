@@ -13,6 +13,9 @@ With `video.copy` the picture is passed on as it is and only the sound is made a
 that decodes the picture but not the sound or the container; only a level higher than the picture
 needs is written anew. Such a stream starts and ends at
 keyframes, which `video.keyframes` lists.
+
+With `video` null only the sound is made, for a player whose picture nobody sees, such as a locked
+phone's.
 """
 
 from __future__ import annotations
@@ -73,7 +76,7 @@ RATE = 48000
 AAC_FRAME = 1024 / RATE
 # A keyframe's time is written to the millisecond in Matroska.
 KEYFRAME_SLACK = 0.01
-# Copies at once: no encoder is held, only a reader of the caller's file.
+# Copies and sounds alone at once: no encoder is held, only a reader of the caller's file.
 COPIES = 8
 # The probes kept of the files streamed last: an HLS player reads a video as a request a segment.
 PROBES = 16
@@ -96,7 +99,8 @@ class StreamAudio(Strict):
 
 class VideoStreamRequest(WithOptions):
     file: FileRef
-    video: StreamVideo = Field(default_factory=StreamVideo)
+    # None for the sound alone.
+    video: StreamVideo | None = Field(default_factory=StreamVideo)
     audio: StreamAudio | None = Field(default_factory=StreamAudio)
     start: float = Field(default=0, ge=0)
     duration: float | None = Field(default=None, gt=0)
@@ -287,8 +291,29 @@ def copied(req: VideoStreamRequest, probe: ffprobe_tool.Probe, src: str, video: 
     return [*args, *(TRANSPORT if req.format == "mpegts" else FRAGMENTS), "pipe:1"]
 
 
+def sound_alone(req: VideoStreamRequest, probe: ffprobe_tool.Probe, src: str) -> list[str]:
+    """ffmpeg's arguments for the sound from `start`, for `duration`, cut on the grid of AAC's
+    frames so that one part ends where the next one starts."""
+    sound = sound_of(req, probe)
+    if sound is None:
+        raise EmsError(REFUSED, "the file has no sound to stream", permanent=True)
+    assert req.audio is not None
+    end = req.start + req.duration if req.duration else None
+    args = [require("ffmpeg"), "-hide_banner", "-nostdin", "-loglevel", "error", "-copyts"]
+    args += ["-ss", f"{req.start - SOUND_LEAD:.4f}"] if req.start > SOUND_LEAD else []
+    args += ffmpeg_tool.source(src)
+    until = f":end={on_grid(end):.6f}" if end is not None else ""
+    args += ["-map", f"0:{sound['index']}", "-af", f"aresample={RATE},atrim=start={on_grid(req.start):.6f}{until}"]
+    args += ["-c:a", "aac", "-b:a", req.audio.bitrate, "-ac", "2", *NO_PRIMING]
+    args += ["-to", f"{end + SOUND_LEAD:.4f}"] if end is not None else []
+    args += ["-output_ts_offset", f"{CLOCK_LEAD if req.source_clock else -req.start:g}"]
+    return [*args, *(TRANSPORT if req.format == "mpegts" else FRAGMENTS), "pipe:1"]
+
+
 def stages(req: VideoStreamRequest, probe: ffprobe_tool.Probe, src: str, encoders: set[str]) -> list[tuple[str, list[str]]]:
     """Each way to make the stream, best first, as (what ran, ffmpeg's arguments)."""
+    if req.video is None:
+        return [("sound", sound_alone(req, probe, src))]
     video = probe.first("video")
     if video is None:
         raise EmsError(REFUSED, "the file has no picture to stream", permanent=True)
@@ -357,7 +382,8 @@ class StreamResponse(StreamingResponse):
 
 def register(router: APIRouter, ctx: Context) -> None:
     encoding_streams = Streams(ctx.settings.streams)
-    copying_streams = Streams(COPIES)
+    # The copies and the sounds alone: neither holds an encoder of the card's.
+    light_streams = Streams(COPIES)
 
     @router.post("/video/stream")
     async def video_stream(request: Request, body: VideoStreamRequest):
@@ -367,7 +393,7 @@ def register(router: APIRouter, ctx: Context) -> None:
         if ctx.files is None:
             raise invalid("this EMS reaches no caller's files")
         staging = remote.Staging(ctx.files, remote.parse_header(header), ctx.scratch_dir("stream"))
-        streams = copying_streams if body.video.copy_picture else encoding_streams
+        streams = light_streams if body.video is None or body.video.copy_picture else encoding_streams
         streams.take()
         encoding: Encoding | None = None
         closed = False

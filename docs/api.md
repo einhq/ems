@@ -967,6 +967,9 @@ makes, which a player seeks in by asking for another segment (_0.4.4_).
   is marked with the level it needs instead, which may still be above it. `box`, `fps`, `quality` and
   `deinterlace` do not apply, any other codec is `refused`, and a copy holds no encoder: at most 8
   run at once, beside `EMS_STREAMS`.
+- `video: null` (_0.6.14_) makes the sound alone, for a player whose picture nobody sees, such as a
+  locked phone's. `start` and `duration` may be any, and parts that follow each other join without a
+  gap. It counts with the copies, at most 8 at once, and a file without sound is `refused`.
 - `format` (_0.4.4_) is `mp4` (fragmented, the default) or `mpegts`, written with no mux delay.
 - `hints.source_codec` as in `video.transcode`.
 
