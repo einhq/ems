@@ -28,7 +28,7 @@ class HostFiles(Mounts):
         super().__init__()
         self.possible = True
 
-    async def mount(self, endpoint):
+    async def mount(self, endpoint, live=False):
         return ""
 
 

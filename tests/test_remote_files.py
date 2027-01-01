@@ -6,6 +6,7 @@ EMS reaches it through a real sshfs mount, each connection made by files_connect
 that mount need sshfs, /dev/fuse, socat and sftp-server, and openssl for TLS.
 """
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -20,7 +21,7 @@ import time
 import pytest
 
 from ems.ops import video
-from ems.remote import Mounts, parse_header, request_paths
+from ems.remote import Mounts, open_live, parse_header, request_paths
 from ems.errors import EmsError
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
@@ -157,6 +158,28 @@ async def test_a_changed_input_is_read_again(client, mounting, caller):
     note.write_text("second, longer")
     r = await client.post("/v0/document/extract", json={"file": {"path": str(note)}}, headers=headers)
     assert r.json()["result"]["text"].strip() == "second, longer"
+
+
+@needs_mount
+async def test_a_live_stream_goes_on_after_a_read_answered_with_less_than_it_asked_for(mounting, caller):
+    """A file that grows stands for the stream: what is there now is answered, and what comes after
+    it is read at once, not once the attributes the kernel holds have expired. Files keep the
+    mount they have beside it."""
+    files, headers = caller
+    endpoint = parse_header(headers["EMS-Files"])
+    files_point = await mounting.mount(endpoint)
+    stream = files / "main.ts"
+    stream.write_bytes(b"a" * 376)
+    fd = await open_live(mounting, endpoint, str(stream))
+    try:
+        for part in (b"b" * 1880, b"c" * 188, b"d" * 940):
+            assert len(await asyncio.to_thread(os.read, fd, 65536)) > 0
+            with open(stream, "ab") as f:
+                f.write(part)
+        assert await asyncio.to_thread(os.read, fd, 65536) == part
+    finally:
+        os.close(fd)
+    assert await mounting.mount(endpoint) == files_point
 
 
 @needs_mount

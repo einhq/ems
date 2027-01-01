@@ -211,16 +211,16 @@ EMS-Files: address=ein.example:2224; tls=…; client=…
   one client certificate the endpoint accepts.
 
 A request that names files without the header is `invalid_request`. EMS mounts the endpoint read-write with sshfs, once
-per endpoint, made on the first request and kept, over up to four connections (each open file uses
-one), and the op runs on local paths for the request's:
+for its files and once more when a live stream is read from it, each made at its first use and kept,
+over up to four connections of its own (each open file uses one), and the op runs on local paths for the request's:
 
 - **Inputs** (`file.path`, and `mask.path` and `source.path` where an op takes one) are read through the mount where they lie. A tool reads only what it
   seeks to, while it runs, and what it read stays in the page cache for the next op on the file
   until its size or modification time changes. A path's last component should end in the file's
   own extension, since tools pick a format by the name as well as by the bytes.
 - **A watch's streams** (its `source.path` and `clips.source.path`, _4.24_) and a transcode's source
-  (_4.26_) are read as they come, with no page cache, for as long as they run; the mount is made
-  again whenever it has gone.
+  (_4.26_) are read as they come, with no page cache, for as long as they run, through a mount of
+  the endpoint beside the files' own; it is made again whenever it has gone.
 - **A live stream written** (a page's `output.mp4.path` and `output.ts.path`, _4.25_; a transcode's
   `output.path`, _4.26_) is opened write-only in the mount, not truncated, and written as the bytes
   come, in order from its start, for as long as it runs; closing it ends the stream for its readers.

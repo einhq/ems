@@ -4,8 +4,9 @@ A request may carry an `EMS-Files` header naming an SFTP endpoint of its caller'
 SFTP straight on the connection, with no SSH: `address=host:port; secret=…` for a plain endpoint,
 which sends a challenge EMS answers with the secret, or `address=host:port; tls=…; client=…` for
 TLS, the endpoint's certificate (pinned) and the certificate and key EMS presents, PEM in base64.
-Every path in that request is the caller's: EMS has no files of its own. It mounts the endpoint read-write with sshfs, once per endpoint and over up to
-`CONNECTIONS` connections, and the op runs on local paths for the request's, which `input`,
+Every path in that request is the caller's: EMS has no files of its own. It mounts the
+endpoint read-write with sshfs, once for its files and once for the live streams read from it
+(`Mounts`), each over up to `CONNECTIONS` connections, and the op runs on local paths for the request's, which `input`,
 `output` and `output_dir` give it:
 
 - An input (`file.path`) is read through the mount where it lies, so a tool seeks and reads only
@@ -134,7 +135,8 @@ async def _unmount(point: str) -> None:
 
 
 class Mounts:
-    """sshfs mounts of callers' endpoints, one per endpoint, made on first use.
+    """sshfs mounts of callers' endpoints, made on first use: one per endpoint for its files, and
+    one for the live streams read from it (`live`), which holds no attributes.
 
     A mount whose sshfs has exited, its connection gone, is made again; one of an older endpoint
     at the same address (the caller restarted, with new keys) is let go.
@@ -144,29 +146,32 @@ class Mounts:
         # Not under the scratch, which is swept: a sweep must never walk into a mount.
         self.root = root or os.path.join(tempfile.gettempdir(), "ems-mounts")
         self.possible = os.path.exists("/dev/fuse") and shutil.which("sshfs") is not None
-        self._held: dict[Endpoint, tuple[str, asyncio.subprocess.Process]] = {}
-        self._locks: dict[Endpoint, asyncio.Lock] = {}
+        # By endpoint, and whether it is the one for live streams.
+        self._held: dict[tuple[Endpoint, bool], tuple[str, asyncio.subprocess.Process]] = {}
+        self._locks: dict[tuple[Endpoint, bool], asyncio.Lock] = {}
 
     def start(self) -> None:
         if self.possible:
             os.makedirs(self.root, exist_ok=True)
 
-    async def mount(self, endpoint: Endpoint) -> str:
-        """Where `endpoint`'s `/` is mounted; `files_unavailable` when it cannot be."""
+    async def mount(self, endpoint: Endpoint, live: bool = False) -> str:
+        """Where `endpoint`'s `/` is mounted, for its files or for the `live` streams read from it;
+        `files_unavailable` when it cannot be."""
+        key = (endpoint, live)
         if not self.possible:
             raise EmsError(FILES_UNAVAILABLE, f"{endpoint.name}: this host cannot mount (no /dev/fuse or sshfs)")
-        held = self._held.get(endpoint)
+        held = self._held.get(key)
         if held is not None and held[1].returncode is None:
             return held[0]
-        async with self._locks.setdefault(endpoint, asyncio.Lock()):
-            held = self._held.get(endpoint)
+        async with self._locks.setdefault(key, asyncio.Lock()):
+            held = self._held.get(key)
             if held is not None and held[1].returncode is None:
                 return held[0]
             if held is not None:
-                await self._let_go(endpoint)
-            for other in [e for e in self._held if e.name == endpoint.name]:
+                await self._let_go(key)
+            for other in [each for each in self._held if each[0].name == endpoint.name and each[0] != endpoint]:
                 await self._let_go(other)
-            point = os.path.join(self.root, hashlib.sha256(repr(endpoint).encode()).hexdigest()[:16])
+            point = os.path.join(self.root, hashlib.sha256(repr(key).encode()).hexdigest()[:16])
             await _unmount(point)
             os.makedirs(point, exist_ok=True)
             env = {**os.environ, "EMS_FILES_ADDRESS": f"{endpoint.host}:{endpoint.port}"}
@@ -185,10 +190,13 @@ class Mounts:
                 "sshfs", f"{endpoint.host}:/", point, "-f",
                 # A name is looked up at every open, and its attributes with it, so a file that changed is
                 # never read from the page cache (auto_cache keeps it while size and mtime stay the
-                # same). sshfs reads 64 KiB at a time with max_read raised, 32 KiB without. An open file's attributes hold for a
-                # second: with none held the kernel asks for them at every read, and the answer for a
-                # file the caller has on a distant disk waits behind the bytes on their way from it.
-                "-o", f"ssh_command={CONNECT},max_conns={CONNECTIONS},max_read=262144,rw,cache=no,auto_cache,attr_timeout=1,entry_timeout=0,negative_timeout=0",
+                # same). sshfs reads 64 KiB at a time with max_read raised, 32 KiB without. An open
+                # file's attributes hold for a second: with none held the kernel asks for them at every
+                # read, and the answer for a file the caller has on a distant disk waits behind the bytes
+                # on their way from it. The mount for live streams holds none: a read answered with less
+                # than it asked for makes the kernel take that place for the file's end for as long as it
+                # holds the attributes, and the stream would end there.
+                "-o", f"ssh_command={CONNECT},max_conns={CONNECTIONS},max_read=262144,rw,cache=no,auto_cache,attr_timeout={0 if live else 1},entry_timeout=0,negative_timeout=0",
                 stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
                 start_new_session=True, env=env,
             )
@@ -203,18 +211,24 @@ class Mounts:
                     await _unmount(point)
                     raise EmsError(FILES_UNAVAILABLE, f"{endpoint.name}: sshfs: {error or 'no mount'}")
                 await asyncio.sleep(0.05)
-            self._held[endpoint] = (point, process)
-            _log(f"mounted {endpoint.name}")
+            self._held[key] = (point, process)
+            _log(f"mounted {endpoint.name}{' for live streams' if live else ''}")
             return point
 
-    async def drop(self, endpoint: Endpoint) -> None:
+    async def drop(self, endpoint: Endpoint, live: bool = False) -> None:
         """Let go of a mount that failed a request; the next one mounts again."""
-        async with self._locks.setdefault(endpoint, asyncio.Lock()):
-            if endpoint in self._held:
-                await self._let_go(endpoint)
+        key = (endpoint, live)
+        async with self._locks.setdefault(key, asyncio.Lock()):
+            if key in self._held:
+                await self._let_go(key)
 
-    async def _let_go(self, endpoint: Endpoint) -> None:
-        point, process = self._held.pop(endpoint)
+    async def _let_go(self, key: tuple[Endpoint, bool]) -> None:
+        # Its files' and its streams' mounts are made under locks of their own, and both let go of an
+        # older endpoint's.
+        held = self._held.pop(key, None)
+        if held is None:
+            return
+        point, process = held
         if process.returncode is None:
             process.send_signal(signal.SIGTERM)
             await process.wait()
@@ -226,8 +240,8 @@ class Mounts:
                 os.remove(point + suffix)
 
     async def stop(self) -> None:
-        for endpoint in list(self._held):
-            await self._let_go(endpoint)
+        for key in list(self._held):
+            await self._let_go(key)
 
 
 class Staging:
@@ -365,11 +379,12 @@ async def open_live(mounts: Mounts, endpoint: Endpoint, path: str) -> int:
     """A descriptor reading the caller's name `path` as it comes, for a live stream: opened with
     O_DIRECT, so every read goes to the caller and is answered with what has come, and the kernel's
     page cache, which takes a short read for the end of the file, keeps none of it. The caller
-    says such a name never ends. The mount is made, or made again, as needed; `not_found` or
-    `path_not_granted` when the name is not granted, `files_unavailable` when the mount fails."""
+    says such a name never ends. The mount is the one for live streams (`Mounts`), made, or made
+    again, as needed; `not_found` or `path_not_granted` when the name is not granted,
+    `files_unavailable` when the mount fails."""
     name = _caller_path(path)
     for attempt in (0, 1):
-        point = await mounts.mount(endpoint)
+        point = await mounts.mount(endpoint, live=True)
         try:
             return await asyncio.to_thread(os.open, point + name, os.O_RDONLY | os.O_DIRECT)
         except FileNotFoundError as exc:
@@ -379,7 +394,7 @@ async def open_live(mounts: Mounts, endpoint: Endpoint, path: str) -> int:
         except OSError as exc:
             if attempt:
                 raise EmsError(FILES_UNAVAILABLE, f"{path}: {exc}") from exc
-            await mounts.drop(endpoint)
+            await mounts.drop(endpoint, live=True)
     raise AssertionError("unreachable")
 
 
