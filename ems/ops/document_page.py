@@ -28,7 +28,7 @@ from ..streaming import Outcome, Progress, run_op
 from ..tools import inpaint as inpaint_tool
 from ..tools.run import run, which
 from ..tools.versions import producer
-from .image import MAX_TARGETS, RenditionTarget, file_mimetype, render_targets
+from .image import MAX_TARGETS, RENDERERS, RenditionTarget, file_mimetype, render_targets
 
 PDF = "application/pdf"
 
@@ -146,7 +146,7 @@ async def document_renditions(ctx: Context, req: DocumentRenditionsRequest, prog
                     pass
             shutil.rmtree(scratch, ignore_errors=True)
     pdfium = f"pypdfium2/{first['pdfium']}"
-    tools = await producer("magick") if mimetype == PDF else await producer("soffice", "magick")
+    tools = await producer(*RENDERERS) if mimetype == PDF else await producer("soffice", *RENDERERS)
     return Outcome(result, producer=f"{pdfium}+{tools}")
 
 

@@ -28,7 +28,7 @@ from ..streaming import Outcome, Progress, run_op
 from ..tools.versions import producer
 from .document_batch import MAX_PAGES, pdf_input
 from .document_page import pdf_step
-from .image import RenditionTarget, render_targets
+from .image import RENDERERS, RenditionTarget, render_targets
 
 # The most PDFs put together at once, and pages in what they make.
 MAX_DOCUMENTS = 100
@@ -71,7 +71,7 @@ async def thumbnails(ctx: Context, req: ThumbnailsRequest, progress: Progress) -
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
     pdfium = drawn.pop("pdfium")
-    return Outcome({**rendered["targets"][0], **drawn}, producer=f"pypdfium2/{pdfium}+{await producer('magick')}")
+    return Outcome({**rendered["targets"][0], **drawn}, producer=f"pypdfium2/{pdfium}+{await producer(*RENDERERS)}")
 
 
 async def assemble(ctx: Context, req: AssembleRequest, progress: Progress) -> Outcome:

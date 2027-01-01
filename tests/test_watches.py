@@ -1,6 +1,6 @@
 """Watches: a stream's frames looked at for faces while they change, a face told once it was seen
 twice and again when it is gone, motion, a source that drops and comes back, the same watch stated
-twice, clips cut around a face and on a request, a watch's names read at the endpoint it was put
+twice, a watch kept from other callers, clips cut around a face and on a request, a watch's names read at the endpoint it was put
 with, and the routes — with the frames, the worker, the crops and the recording stubbed; and
 ffmpeg's recording and joining of a live stream read from a descriptor."""
 
@@ -24,7 +24,7 @@ from ems import watches as watches_module  # noqa: E402
 from ems.app import create_app  # noqa: E402
 from ems.card import CardArbiter, watching  # noqa: E402
 from ems.clips import ClipsSpec, Recorder, ffmpeg_join, ffmpeg_segments  # noqa: E402
-from ems.config import Settings  # noqa: E402
+from ems.config import Caller, Settings  # noqa: E402
 from ems.ops import watches as watches_op  # noqa: E402
 from ems.remote import parse_header  # noqa: E402
 from ems.watches import Frame, Watches, WatchSpec, ppm_size  # noqa: E402
@@ -165,7 +165,7 @@ async def test_a_face_is_told_once_seen_twice_and_again_when_gone(ems):
     put = await client.put("/v0/watches/front-door", json={"source": SUB, "faces": {"fps": 5}})
     assert put.status_code == 200
     assert put.json()["result"]["made"] is True
-    _, queue = watch_set.subscribe("front-door")
+    _, queue = watch_set.subscribe("default", "front-door")
     heard = await events_until(queue, "face.end")
     kinds = [event["type"] for event in heard]
     assert kinds == ["motion", "face", "face.end"] or kinds == ["motion", "face", "motion.end", "face.end"]
@@ -186,7 +186,7 @@ async def test_frames_that_do_not_change_are_not_looked_at(ems):
     client, watches, worker_stub = ems
     watch_set = watches(Script([frame(10, True)] * 10, again=[frame(10, True)]))
     await client.put("/v0/watches/front-door", json={"source": SUB})
-    _, queue = watch_set.subscribe("front-door")
+    _, queue = watch_set.subscribe("default", "front-door")
     heard = await events_until(queue, "source.back")
     assert [event["type"] for event in heard] == ["source.lost", "source.back"]
     assert [request for request in worker_stub.requests if request["op"] == "detect_faces"] == []
@@ -197,7 +197,7 @@ async def test_a_source_that_ends_is_read_again_and_said_to_be_back(ems):
     client, watches, _ = ems
     watch_set = watches(Script([frame(10, False)], again=[frame(10, False)]))
     await client.put("/v0/watches/porch", json={"source": MAIN})
-    _, queue = watch_set.subscribe("porch")
+    _, queue = watch_set.subscribe("default", "porch")
     heard = await events_until(queue, "source.back")
     assert [event["type"] for event in heard] == ["source.lost", "source.back"]
     assert heard[0]["reason"] == "the source ended"
@@ -223,6 +223,68 @@ async def test_the_same_watch_stated_twice_runs_on_and_another_is_busy(ems):
     assert (await client.put("/v0/watches/front-door", json={"source": "rtsp://192.0.2.30/sub"})).status_code == 400
     refused = await client.put("/v0/watches/front-door", json=spec, headers={"ems-files": ""})
     assert refused.status_code == 400 and "EMS-Files" in refused.json()["error"]["message"]
+
+
+async def test_a_watch_is_its_callers_alone(ems):
+    client, watches, worker_stub = ems
+    # Each of the two watches takes one of the source's rounds.
+    moving = [frame(10 + 90 * (n % 2), False) for n in range(40)]
+    watch_set = watches(Script(moving, again=moving))
+    watch_set.limit = 2
+    settings = watches.ctx.settings
+    settings.keys["other-key"] = Caller("cottage")
+    settings.keys["third-key"] = Caller("harbour")
+    other, third = ({"authorization": f"Bearer {key}"} for key in ("other-key", "third-key"))
+    spec = {"source": SUB, "clips": {"pre": 0.2, "post": 1}}
+    await client.put("/v0/watches/front-door", json=spec)
+    # Another caller sees none of it, and stops nothing.
+    assert (await client.get("/v0/watches", headers=other)).json()["result"] == []
+    for method, path in [
+        ("GET", ""), ("DELETE", ""), ("GET", "/events"), ("GET", "/clips"), ("POST", "/clips"), ("GET", "/clips/c1"), ("DELETE", "/clips/c1"),
+    ]:
+        refused = await client.request(method, f"/v0/watches/front-door{path}", headers=other, **({"json": {}} if method == "POST" else {}))
+        assert refused.status_code == 404 and refused.json()["error"]["message"] == "no watch front-door"
+    # The same id is a watch of its own, with its own recording and frames.
+    assert (await client.put("/v0/watches/front-door", json=spec, headers=other)).json()["result"]["made"] is True
+    assert (await client.put("/v0/watches/front-door", json=spec)).json()["result"]["made"] is False
+    mine, theirs = watch_set.get("default", "front-door"), watch_set.get("cottage", "front-door")
+    assert mine is not theirs and mine.records().folder != theirs.records().folder
+    async with asyncio.timeout(5):
+        while len({request["path"] for request in worker_stub.requests if request["op"] == "detect_faces"}) < 2:
+            await asyncio.sleep(0.05)
+    # The limit is every caller's together.
+    assert (await client.put("/v0/watches/porch", json=spec, headers=third)).status_code == 503
+    assert (await client.delete("/v0/watches/front-door", headers=other)).status_code == 200
+    assert [watch["id"] for watch in (await client.get("/v0/watches")).json()["result"]] == ["front-door"]
+    assert watch_set.get("default", "front-door") is mine and os.path.isdir(mine.records().folder)
+    assert not os.path.exists(theirs.records().folder)
+
+
+async def test_an_abandoned_watch_makes_way_and_one_still_stated_does_not(ems, monkeypatch):
+    client, watches, _ = ems
+    monkeypatch.setattr(watches_module, "ABANDONED_AFTER", 0.3)
+    watch_set = watches(Script([]))
+    await client.put("/v0/watches/front-door", json={"source": SUB})
+    async with asyncio.timeout(5):
+        while watch_set.get("default", "front-door").lost_at is None:
+            await asyncio.sleep(0.02)
+    await asyncio.sleep(0.4)
+    assert (await client.put("/v0/watches/front-door", json={"source": SUB})).json()["result"]["made"] is False
+    assert (await client.put("/v0/watches/porch", json={"source": MAIN})).status_code == 503
+    await asyncio.sleep(0.4)
+    assert (await client.put("/v0/watches/porch", json={"source": MAIN})).status_code == 200
+    assert [watch["id"] for watch in (await client.get("/v0/watches")).json()["result"]] == ["porch"]
+
+
+async def test_a_watch_put_twice_at_once_is_one_watch(ems):
+    client, watches, _ = ems
+    watch_set = watches(Script([frame(10, False)] * 100))
+    await client.put("/v0/watches/front-door", json={"source": SUB})
+    changed = {"source": SUB, "motion": False}
+    both = await asyncio.gather(*(client.put("/v0/watches/front-door", json=changed) for _ in range(2)))
+    assert sorted(put.json()["result"]["made"] for put in both) == [False, True]
+    running = [task for task in asyncio.all_tasks() if task.get_name() == "watch front-door"]
+    assert running == [watch_set.get("default", "front-door").task]
 
 
 async def test_the_event_stream_ends_when_its_watch_is_deleted(ems):
@@ -320,7 +382,7 @@ async def test_a_face_cuts_a_clip_from_before_it_until_after_it_is_gone(ems):
     clips = {"on": ["face"], "pre": 0.5, "post": 1}
     put = await client.put("/v0/watches/front-door", json={"source": SUB, "faces": {"fps": 5}, "clips": clips})
     assert put.json()["result"]["clips"]["state"] in ("connecting", "recording")
-    _, queue = watch_set.subscribe("front-door")
+    _, queue = watch_set.subscribe("default", "front-door")
     heard = await events_until(queue, "clip")
     kinds = [event["type"] for event in heard]
     assert kinds.index("face") < kinds.index("clip")
@@ -347,7 +409,7 @@ async def test_a_request_cuts_a_clip_and_a_watch_without_clips_refuses_one(ems):
     client, watches, _ = ems
     watch_set = watches(Script([frame(10, False)] * 200))
     await client.put("/v0/watches/porch", json={"source": MAIN, "clips": {"pre": 0.2, "post": 1}})
-    _, queue = watch_set.subscribe("porch")
+    _, queue = watch_set.subscribe("default", "porch")
     asked = await client.post("/v0/watches/porch/clips", json={"post": 2})
     clip_id = asked.json()["result"]["clip"]
     again = (await client.post("/v0/watches/porch/clips", json={})).json()["result"]["clip"]

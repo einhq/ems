@@ -24,6 +24,7 @@ import sys
 from dataclasses import dataclass
 
 from ..errors import INVALID_REQUEST, TOOL_FAILED, UNDECODABLE, UNSUPPORTED, EmsError
+from .magick import first_image
 from .run import run
 
 # Where `-m ems.tools.inpaint` resolves, whatever directory the server was started in.
@@ -86,7 +87,7 @@ def read_magick(path: str):
     import numpy as np
 
     try:
-        done = subprocess.run(["magick", f"{path}[0]", "png:-"], capture_output=True, check=False)
+        done = subprocess.run(["magick", first_image(path), "png:-"], capture_output=True, check=False)
     except OSError:
         return None
     if not done.stdout:

@@ -1,5 +1,6 @@
 """Watches: a live stream EMS reads for as long as its caller wants, and what it sees there told as
-events, under an id the caller chose (_4.24_).
+events, under an id the caller chose (_4.24_). A watch is its caller's alone: two callers may use one
+id, and neither sees or stops the other's.
 
 A watch's stream is a name its caller grants it under the `EMS-Files` the watch was put with, read
 through the caller's mount as it comes (remote.py, `open_live`) for as long as the watch runs. It
@@ -24,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import os
 import re
 import sys
@@ -57,6 +59,9 @@ MOTION_ENDS_AFTER = 3.0
 # A face's crop takes this much of its box's size again around it, on each side.
 CROP_MARGIN = 0.3
 MIN_BACKOFF, MAX_BACKOFF = 1.0, 60.0
+# A watch whose source has been lost, and which its caller has not stated, for this many seconds is
+# abandoned: it makes way for a new one once the limit is reached.
+ABANDONED_AFTER = 600.0
 # A subscriber that falls this many events behind is let go, not waited for.
 SUBSCRIBER_QUEUE = 256
 WATCH_ID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
@@ -105,7 +110,8 @@ FrameSource = Callable[[WatchSpec, Opener], AsyncIterator[Frame]]
 NameOpener = Callable[[Endpoint, str], Awaitable[int]]
 # What makes a JPEG of a part of a frame: `(frame, x, y, width, height)` in pixels.
 CropEncoder = Callable[[Frame, int, int, int, int], Awaitable[bytes]]
-# What finds the faces in a frame, as the worker's `detect_faces` answers: pixel boxes.
+# What finds the faces in a frame of the watch whose `key` it is given, as the worker's `detect_faces`
+# answers: pixel boxes.
 FaceFinder = Callable[[str, Frame], Awaitable[dict]]
 
 
@@ -205,9 +211,12 @@ def follow(tracks: list[Track], found: list[dict]) -> list[tuple[Track | None, d
 class Watch:
     """One watch: its spec, its reading loop, what it has seen, and who listens."""
 
-    def __init__(self, watch_id: str, spec: WatchSpec, endpoint: Endpoint, *, source: FrameSource, open_name: NameOpener, find: FaceFinder, crop: CropEncoder,
+    def __init__(self, caller: str, watch_id: str, spec: WatchSpec, endpoint: Endpoint, *, source: FrameSource, open_name: NameOpener, find: FaceFinder, crop: CropEncoder,
                  log: Callable[[str], None], recorder: Callable[[Watch], Recorder] | None = None):
+        self.caller = caller
         self.id = watch_id
+        # Names its files: its own among every caller's, and the same when it is made again.
+        self.key = f"{hashlib.sha256(caller.encode()).hexdigest()[:16]}-{watch_id}"
         self.spec = spec
         self.endpoint = endpoint
         self.source = source
@@ -222,6 +231,9 @@ class Watch:
         self.looked = 0
         self.faces = 0
         self.error: str | None = None
+        # When its caller last put it, and when its source was lost, None while it is read (monotonic).
+        self.stated = self.started
+        self.lost_at: float | None = None
         self.moving = False
         self.moved_at = 0.0
         self.tracks: list[Track] = []
@@ -244,6 +256,9 @@ class Watch:
             **({"clips": self.recorder.status()} if self.recorder else {}),
             **({"error": self.error} if self.error else {}),
         }
+
+    def abandoned(self, now: float) -> bool:
+        return self.lost_at is not None and now - max(self.lost_at, self.stated) > ABANDONED_AFTER
 
     def start(self) -> None:
         self.task = asyncio.create_task(self.run(), name=f"watch {self.id}")
@@ -286,15 +301,14 @@ class Watch:
 
     async def run(self) -> None:
         backoff = MIN_BACKOFF
-        lost = False
         while True:
             self.state = "connecting"
             began = time.monotonic()
             try:
                 grid = None
                 async for frame in self.source(self.spec, self.opener(self.spec.source.path)):
-                    if lost:
-                        lost = False
+                    if self.lost_at is not None:
+                        self.lost_at = None
                         self.tell("source.back", {})
                     self.state = "running"
                     self.error = None
@@ -307,8 +321,8 @@ class Watch:
                 self.error = str(exc) or type(exc).__name__
                 self.state = "lost"
                 await self.end_all()
-                if not lost:
-                    lost = True
+                if self.lost_at is None:
+                    self.lost_at = time.monotonic()
                     self.log(f"watch {self.id}: {self.error}")
                     self.tell("source.lost", {"reason": self.error})
             if time.monotonic() - began > MAX_BACKOFF:
@@ -340,7 +354,7 @@ class Watch:
     async def look(self, frame: Frame, now: float) -> None:
         """The faces in one frame, each continuing its track or starting one."""
         self.looked += 1
-        raw = await self.find(self.id, frame)
+        raw = await self.find(self.key, frame)
         shorter = min(frame.width, frame.height)
         found = []
         for face in raw.get("faces") or []:
@@ -422,7 +436,8 @@ class Watch:
 
 
 class Watches:
-    """Every watch of this EMS, by id. `idle` is called once the last of them has stopped."""
+    """Every watch of this EMS, by its caller's name and its id; `limit` counts every caller's. `idle`
+    is called once the last of them has stopped."""
 
     def __init__(self, limit: int, *, source: FrameSource, open_name: NameOpener, find: FaceFinder, crop: CropEncoder, log: Callable[[str], None],
                  folder: str, segments: SegmentSource, join: Joiner, idle: Callable[[], Awaitable[None]] | None = None):
@@ -433,57 +448,77 @@ class Watches:
         self.crop = crop
         self.log = log
         self.idle = idle
-        # Where each watch's recording is kept, in a folder named by its id.
+        # Where each watch's recording is kept, in a folder named by its key.
         self.folder = folder
         self.segments = segments
         self.join = join
-        self.watches: dict[str, Watch] = {}
+        self.watches: dict[tuple[str, str], Watch] = {}
+        # Held while a watch is made, made again or stopped: one that is stopping still has its place.
+        self.changing = asyncio.Lock()
 
     def recorder(self, watch: Watch) -> Recorder:
         clips = watch.spec.clips
         assert clips is not None
         recorded = watch.opener((clips.source or watch.spec.source).path)
-        return Recorder(watch.id, clips, recorded, os.path.join(self.folder, watch.id), segments=self.segments, join=self.join, tell=watch.tell, log=self.log)
+        return Recorder(watch.id, clips, recorded, os.path.join(self.folder, watch.key), segments=self.segments, join=self.join, tell=watch.tell, log=self.log)
 
-    def get(self, watch_id: str) -> Watch:
-        watch = self.watches.get(watch_id)
+    def of(self, caller: str) -> list[Watch]:
+        """The caller's watches."""
+        return [watch for watch in self.watches.values() if watch.caller == caller]
+
+    def get(self, caller: str, watch_id: str) -> Watch:
+        """The caller's watch `watch_id`; another caller's of that id is as unknown as none."""
+        watch = self.watches.get((caller, watch_id))
         if watch is None:
             raise EmsError(NOT_FOUND, f"no watch {watch_id}")
         return watch
 
-    async def put(self, watch_id: str, spec: WatchSpec, endpoint: Endpoint) -> tuple[Watch, bool]:
-        """The watch `watch_id` reading `spec`'s names at `endpoint`: made, or made again when either
-        changed. Answers it and whether it was made now; the same twice leaves it running."""
+    async def put(self, caller: str, watch_id: str, spec: WatchSpec, endpoint: Endpoint) -> tuple[Watch, bool]:
+        """The caller's watch `watch_id` reading `spec`'s names at `endpoint`: made, or made again when
+        either changed. Answers it and whether it was made now; the same twice leaves it running."""
         if not WATCH_ID.match(watch_id):
             raise EmsError(INVALID_REQUEST, "a watch's id is 1 to 128 letters, digits, '.', '_' or '-'")
-        known = self.watches.get(watch_id)
-        if known is not None and known.spec == spec and known.endpoint == endpoint:
-            return known, False
-        if known is None and len(self.watches) >= self.limit:
-            raise EmsError(BUSY, f"this EMS runs at most {self.limit} watches (EMS_WATCHES)")
-        if known is not None:
-            await self._drop(watch_id)
-        watch = Watch(watch_id, spec, endpoint, source=self.source, open_name=self.open_name, find=self.find, crop=self.crop, log=self.log, recorder=self.recorder)
-        self.watches[watch_id] = watch
-        watch.start()
-        return watch, True
+        async with self.changing:
+            known = self.watches.get((caller, watch_id))
+            if known is not None and known.spec == spec and known.endpoint == endpoint:
+                known.stated = time.monotonic()
+                return known, False
+            if known is None and len(self.watches) >= self.limit:
+                await self._make_way()
+            if known is not None:
+                await self._drop(caller, watch_id)
+            watch = Watch(caller, watch_id, spec, endpoint, source=self.source, open_name=self.open_name, find=self.find, crop=self.crop, log=self.log, recorder=self.recorder)
+            self.watches[caller, watch_id] = watch
+            watch.start()
+            return watch, True
 
-    async def delete(self, watch_id: str) -> None:
-        await self._drop(watch_id)
+    async def _make_way(self) -> None:
+        """An abandoned watch stopped for a new one; busy when there is none."""
+        now = time.monotonic()
+        for watch in self.watches.values():
+            if watch.abandoned(now):
+                self.log(f"watch {watch.id} of {watch.caller}: abandoned, stopped for a new one")
+                await self._drop(watch.caller, watch.id)
+                return
+        raise EmsError(BUSY, f"this EMS runs at most {self.limit} watches, every caller's counted (EMS_WATCHES)")
+
+    async def delete(self, caller: str, watch_id: str) -> None:
+        async with self.changing:
+            await self._drop(caller, watch_id)
         if not self.watches and self.idle is not None:
             await self.idle()
 
-    async def _drop(self, watch_id: str) -> None:
-        watch = self.get(watch_id)
-        del self.watches[watch_id]
+    async def _drop(self, caller: str, watch_id: str) -> None:
+        watch = self.get(caller, watch_id)
+        del self.watches[caller, watch_id]
         await watch.stop()
 
     async def stop(self) -> None:
-        for watch_id in list(self.watches):
-            await self.delete(watch_id)
+        for caller, watch_id in list(self.watches):
+            await self.delete(caller, watch_id)
 
-    def subscribe(self, watch_id: str) -> tuple[Watch, asyncio.Queue]:
-        watch = self.get(watch_id)
+    def subscribe(self, caller: str, watch_id: str) -> tuple[Watch, asyncio.Queue]:
+        watch = self.get(caller, watch_id)
         queue: asyncio.Queue = asyncio.Queue(SUBSCRIBER_QUEUE)
         watch.subscribers.add(queue)
         return watch, queue

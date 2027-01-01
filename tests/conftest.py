@@ -1,3 +1,4 @@
+import shutil
 import asyncio
 import json
 import os
@@ -110,3 +111,17 @@ async def client(dirs, fake_worker, tmp_path):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://ems", headers={**AUTH, **FILES}) as c:
             c.app = app
             yield c
+
+
+@pytest.fixture(autouse=True)
+def drawings_as_avif(monkeypatch):
+    """An AVIF output is its drawing's bytes, so a test that fakes the drawing needs no encoder.
+    The encoder's own tests hold the real `encode`, imported by name."""
+    from ems.tools import avif
+
+    async def copied(pictures, *, card, timeout):
+        for picture in pictures:
+            if os.path.exists(picture.source):
+                shutil.copyfile(picture.source, picture.output)
+
+    monkeypatch.setattr(avif, "encode", copied)

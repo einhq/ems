@@ -219,7 +219,8 @@ def open_display_bgr(path: str, angle=0, mirror=False):
 def read_stored(path: str):
     """The picture as stored, as `cv2.imread` reads it unchanged: its own depth and channels, no
     turn. One OpenCV cannot decode, such as a GIF whose data breaks off, is decoded by ImageMagick
-    as its renditions are (ems/tools/inpaint.py reads so for the tool ops). None when neither can."""
+    as its renditions are (ems/tools/inpaint.py reads so for the tool ops), from its first image; a
+    `%` in the name is doubled, as ImageMagick expands `%d` there. None when neither can."""
     import subprocess
 
     import cv2
@@ -229,7 +230,7 @@ def read_stored(path: str):
     if picture is not None:
         return picture
     try:
-        done = subprocess.run(["magick", f"{path}[0]", "png:-"], capture_output=True, check=False)
+        done = subprocess.run(["magick", path.replace("%", "%%") + "[0]", "png:-"], capture_output=True, check=False)
     except OSError:
         return None
     if not done.stdout:

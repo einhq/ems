@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import secrets
 import shutil
+from dataclasses import replace
 from typing import Literal
 
 from fastapi import APIRouter, Request
@@ -25,12 +26,16 @@ from ..context import Context
 from ..errors import EmsError, TOOL_FAILED, invalid
 from ..schemas import Box, FileRef, OutputSpec, Strict, WithOptions
 from ..streaming import Outcome, Progress, run_op
+from ..tools import avif
 from ..tools import decode as decode_tool
 from ..tools import magick
 from ..tools import raw as raw_tool
 from ..tools.versions import producer
+from .transcode import gpu_encoder
 
 MAX_TARGETS = 32
+# What `render_targets` draws and encodes with, for `meta.producer`.
+RENDERERS = ("magick", "ffmpeg")
 
 
 class BoxSize(Strict):
@@ -99,6 +104,26 @@ def discard(plans: list[magick.Plan]) -> None:
             pass
 
 
+async def encode_avifs(ctx: Context, plans: list[magick.Plan], drawn: list[magick.Plan], rendered: magick.Rendered) -> None:
+    """Encode the AVIF outputs of `plans` from their drawings."""
+    indices = [i for i, plan in enumerate(plans) if plan.format == "avif"]
+    if not indices:
+        return
+    pictures = [
+        avif.Picture(
+            source=drawn[i].temp,
+            output=plans[i].temp,
+            quality=plans[i].quality or magick.DEFAULT_QUALITY,
+            width=rendered.sizes[i][0],
+            height=rendered.sizes[i][1],
+            opaque=i not in rendered.transparent,
+            deep=i in rendered.deep,
+        )
+        for i in indices
+    ]
+    await avif.encode(pictures, card=await gpu_encoder(ctx) == "av1_nvenc", timeout=ctx.settings.tool_stall_seconds)
+
+
 async def render_targets(ctx: Context, source: str, angle: int, mirror: bool, targets: list[RenditionTarget], requested: list[str] | None = None, raw: bool = False) -> dict:
     """Render every target from `source` and publish them all, or none.
 
@@ -109,17 +134,20 @@ async def render_targets(ctx: Context, source: str, angle: int, mirror: bool, ta
     plans, finals = plan_targets(ctx, targets)
     names = requested or [t.output.path for t in targets]
     scratch = ctx.scratch_dir("raw") if raw else None
+    drawings = ctx.scratch_dir("avif")
     try:
         frame = None
         if scratch:
             decoded = await raw_tool.decode(source, os.path.join(scratch, "decoded.ppm"), angle, plans, timeout=ctx.settings.tool_stall_seconds)
             source, frame = decoded.path, decoded.frame
-        rendered = await magick.render(source, angle, mirror, plans, timeout=ctx.settings.tool_stall_seconds)
+        drawn = [replace(p, temp=f"{drawings}/{i}.{magick.RAW_FORMAT}", format=magick.RAW_FORMAT) if p.format == "avif" else p for i, p in enumerate(plans)]
+        rendered = await magick.render(source, angle, mirror, drawn, timeout=ctx.settings.tool_stall_seconds)
+        await encode_avifs(ctx, plans, drawn, rendered)
         if frame:
             rendered.frame = (frame[1], frame[0]) if angle % 180 == 90 else frame
         for plan in plans:
             if not os.path.isfile(plan.temp) or os.path.getsize(plan.temp) == 0:
-                raise EmsError(TOOL_FAILED, f"magick exited 0 but wrote no bytes for {plan.format}:{os.path.basename(plan.temp)}")
+                raise EmsError(TOOL_FAILED, f"the encoder wrote no bytes for {plan.format}:{os.path.basename(plan.temp)}")
         results = []
         for plan, final, name, (width, height) in zip(plans, finals, names, rendered.sizes):
             size = os.path.getsize(plan.temp)
@@ -127,6 +155,7 @@ async def render_targets(ctx: Context, source: str, angle: int, mirror: bool, ta
             results.append({"path": name, "width": width, "height": height, "bytes": size})
     finally:
         discard(plans)
+        shutil.rmtree(drawings, ignore_errors=True)
         if scratch:
             shutil.rmtree(scratch, ignore_errors=True)
     return {"frame": {"width": rendered.frame[0], "height": rendered.frame[1]}, "targets": results}
@@ -185,7 +214,7 @@ async def renditions(ctx: Context, req: RenditionsRequest, progress: Progress) -
                 result["source"] = "preview"
             finally:
                 shutil.rmtree(scratch, ignore_errors=True)
-    return Outcome(result, producer=await producer("magick"))
+    return Outcome(result, producer=await producer(*RENDERERS))
 
 
 def register(router: APIRouter, ctx: Context) -> None:

@@ -121,7 +121,7 @@ async def waveform(ctx: Context, req: WaveformRequest, progress: Progress) -> Ou
             targets = []
             for picture, target, (w, h) in zip(pictures, req.targets, boxes):
                 # The drawing already has the target's shape: this only scales it down 2x -> 1x.
-                fitted = target.model_copy(update={"fit": "contain", "box": target.box.model_copy(update={"width": w, "height": h})})
+                fitted = target.model_copy(update={"fit": "fill", "box": target.box.model_copy(update={"width": w, "height": h})})
                 rendered = await render_targets(ctx, picture, 0, False, [fitted])
                 targets.append(rendered["targets"][0])
         finally:

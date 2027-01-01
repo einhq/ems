@@ -49,12 +49,11 @@ ARG TORCH_CUDA=cu130
 # request, with no network guarantee. See model_registry for why large-v3.
 ARG WHISPER_MODEL=large-v3
 
-# libheif-plugin-aomenc is what makes ImageMagick able to WRITE AVIF, which every image
-# rendition depends on. Debian splits libheif's codecs into plugin packages and
-# `imagemagick` pulls in only the decoders (dav1d, libde265), so without this the failure is
-# quiet and late: `convert -list format` reports AVIF as `r--` and every encode dies with
-# "no encode delegate for this image format `AVIF'". Installing svtenc/rav1e alongside it
-# changes nothing — libheif keeps aomenc's priority and the output is byte-identical.
+# libheif-plugin-aomenc is what makes ImageMagick able to WRITE AVIF: renditions with transparency,
+# and the last resort for the rest, which ffmpeg encodes (ems/tools/avif.py). Debian splits
+# libheif's codecs into plugin packages and `imagemagick` pulls in only the decoders (dav1d,
+# libde265), so without this the failure is quiet and late: `convert -list format` reports AVIF as
+# `r--` and every encode dies with "no encode delegate for this image format `AVIF'".
 #
 # curl + xz-utils are for the ffmpeg fetch below, ca-certificates for every download; tzdata is
 # what TZ names; tini is PID 1 (ENTRYPOINT below). The slim base has none of them.

@@ -112,7 +112,8 @@ streaming a short op.
 `Authorization: Bearer <key>`. Keys are lines in a keys file the operator points EMS at,
 `<key> [<name> [<weight>]]`: each names a caller (`caller-<n>` when unnamed) and its weight in
 admission (_2.5_, 1 when not given); `EMS_KEY` is the caller `default`. There is one role: every
-caller may ask for everything. A missing or unknown key is `401 unauthorized`.
+caller may ask for everything, and a watch is its caller's alone (_4.24_). A missing or unknown key
+is `401 unauthorized`.
 
 ### 2.4 Versioning
 
@@ -383,8 +384,16 @@ Several sized renditions of one image, from one decode. _long_ for large sources
   `faces.detect` cuts the same face here.
 - Output formats: `avif` (default), `webp`, `jpeg`, `png`. `quality` is the encoder's own scale
   (default 60). A path whose extension names another image format is `invalid_request`.
+- An `avif` is encoded with SVT-AV1, and one of a megapixel or more with NVENC while there is a card
+  whose encoder no other render is using. `quality` means the same picture quality on both. One with
+  transparency is encoded with libaom, which keeps it, and one from a source of more than 8 bits a
+  channel in 10 bits. An `avif` of a megapixel or more fitted into a `box` with `contain` has even
+  sides: an odd one is a pixel shorter.
 - Renditions carry **no metadata** (EXIF stripped) and **no orientation tag** — the pixels are
   already upright, and a viewer applying a leftover tag would turn them back.
+- A file that holds several images is rendered from the first: an animation's first frame on its
+  canvas, a TIFF's first page, a PSD's flattened picture. Before _0.6.16_ it was the last, which in
+  an animation is often only what changed.
 - All targets are written or none: every output is validated before any is put in place.
 - A RAW's sensor image is decoded at half size when every target can still be cut from that,
   in full otherwise, and with a fast demosaic either way. Its frame is the camera's crop of the
@@ -1749,7 +1758,7 @@ below, joining the stream then. Since 0.5.0 a watch reads nothing else; 0.4's `r
 
 ```
 PUT    /v0/watches/<id>          make it, or make it again when its body changed
-GET    /v0/watches               every watch and how it is doing
+GET    /v0/watches               the caller's watches and how each is doing
 GET    /v0/watches/<id>          one
 DELETE /v0/watches/<id>          stop it
 GET    /v0/watches/<id>/events   what it sees, text/event-stream
@@ -1786,11 +1795,16 @@ EMS-Files: address=ein:2224; secret=…
 | `clips.max`                              | 120       | The longest clip, in seconds (10 to 600)                                                                                                       |
 | `clips.source.path`                      | `source`  | The stream recorded, when not the one watched: a camera's main stream beside the sub-stream its faces are looked for in, a name as `source` is |
 
+A watch belongs to the caller whose key put it (_2.3_): the list holds the caller's own, another's id
+is `not_found`, and two callers may use one id for a watch each. Keys of one name are one caller, and
+so is everyone while authentication is off.
+
 The id is 1 to 128 letters, digits, `.`, `_` or `-`. A watch put without `EMS-Files` is
 `invalid_request`. The same body put again with the same `EMS-Files` leaves the watch running and
 answers `made: false`; another body or another endpoint (the caller's started anew, with other
-credentials) stops it and starts it anew. Past `EMS_WATCHES` watches (4) a new one is `busy`. Each
-answer's `result` is the watch's status:
+credentials) stops it and starts it anew. Past `EMS_WATCHES` watches (4), every
+caller's counted, a new one is `busy`, unless one is abandoned: its source lost, and not put again by
+its caller, for ten minutes. That one is stopped to make way. Each answer's `result` is the watch's status:
 
 ```json
 {

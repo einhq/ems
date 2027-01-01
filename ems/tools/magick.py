@@ -2,7 +2,7 @@
 
 The pipeline:
 
-    magick SOURCE -set option:filter:blur 0.8 -filter Lagrange -strip -orient Undefined
+    magick SOURCE[0] [-coalesce] -set option:filter:blur 0.8 -filter Lagrange -strip -orient Undefined
       [-rotate -A +repage] [-flop +repage]
       ( +clone [-crop …] <fit> -quality Q -print "N %w %h\\n" -write FMT:TEMP +delete ) …
       -print "frame %w %h\\n" null:
@@ -10,9 +10,15 @@ The pipeline:
 Every output is cloned from the decoded, upright source; no rendition is ever resized from
 another rendition. The source is decoded once, which is the point of taking a list.
 
+Of a file that holds several images the first is rendered: an animation's first frame, a TIFF's
+first page, a PSD's flattened picture. The later ones are often no picture of their own, such as a
+frame that stores only what changed or a single layer. `-coalesce` lays the first frame of a GIF or
+WebP on the animation's canvas, which it may cover in part. An icon is read whole: its images are
+one picture in several sizes, and the last is usually the largest.
+
 `-strip` drops the EXIF block but not ImageMagick's own orientation property — it even carries
-it through the rotation. The AVIF encoder then writes that as a HEIF `irot` and every decoder
-applies it, silently undoing the turn just made. `-orient Undefined` beside `-strip` is what
+it through the rotation. An encoder that writes it as a HEIF `irot` has every decoder
+apply it, silently undoing the turn just made. `-orient Undefined` beside `-strip` is what
 actually clears it.
 
 Crops are cut with `%[fx:…]` geometry, which is why this is `magick` and not the legacy
@@ -37,13 +43,21 @@ from ..errors import EmsError, TOOL_FAILED
 from .run import BACKGROUND_NICE, require, run
 
 FORMATS = ("avif", "webp", "jpeg", "png")
+DEFAULT_QUALITY = 60
 
 # Lagrange with a touch of blur: the downsampling filter, tuned for WebP and AVIF output.
 FILTER_ARGS = ["-set", "option:filter:blur", "0.8", "-filter", "Lagrange"]
 STRIP_ARGS = ["-strip", "-orient", "Undefined"]
 
 FRAME_LINE = re.compile(r"^frame (\d+) (\d+)$")
-TARGET_LINE = re.compile(r"^target (\d+) (\d+) (\d+)$")
+TARGET_LINE = re.compile(r"^target (\d+) (\d+) (\d+)(?: (True|False) (\d+))?$")
+
+# Uncompressed sRGB pixels for another encoder to read, in the picture's own depth, with an alpha channel when it has one.
+RAW_FORMAT = "pam"
+RAW_ARGS = ["-colorspace", "sRGB"]
+
+# A picture of this many pixels or more is worth a hardware encoder, which takes even sides alone.
+LARGE_PIXELS = 1_000_000
 
 
 @dataclass(frozen=True)
@@ -88,6 +102,12 @@ def crop_args(rect: Rect) -> list[str]:
     return ["+gravity", "-crop", geometry, "+repage"]
 
 
+def even_args() -> list[str]:
+    """Leave out the last row or column of an odd side of a large picture, and nothing of a small one."""
+    side = lambda s: f"%[fx:w*h>={LARGE_PIXELS}?floor({s}/2)*2:{s}]"
+    return ["+gravity", "-crop", f"{side('w')}x{side('h')}+0+0", "+repage"]
+
+
 def fit_args(width: int | None, height: int | None, fit: str) -> list[str]:
     """The resize for a bounding box.
 
@@ -109,19 +129,45 @@ def fit_args(width: int | None, height: int | None, fit: str) -> list[str]:
     return []
 
 
-def jpeg_size(path: str) -> tuple[int, int] | None:
-    """A JPEG's stored width and height from its header; None for any other file.
+@dataclass(frozen=True)
+class Header:
+    """What a file's header says: its format as Pillow names it, and its stored size."""
 
-    Pillow names a camera's multi-picture JPEG `MPO`; its first image is an ordinary JPEG and
-    the one ImageMagick decodes.
-    """
+    format: str
+    size: tuple[int, int]
+
+
+def read_header(path: str) -> Header | None:
+    """The header of a file Pillow knows; None for any other."""
     try:
         from PIL import Image
 
         with Image.open(path) as image:
-            return image.size if image.format in ("JPEG", "MPO") else None
+            return Header(image.format or "", image.size)
     except Exception:
         return None
+
+
+def jpeg_size(header: Header | None) -> tuple[int, int] | None:
+    """A JPEG's stored width and height; None for any other file.
+
+    Pillow names a camera's multi-picture JPEG `MPO`; its first image is an ordinary JPEG and
+    the one ImageMagick decodes.
+    """
+    return header.size if header and header.format in ("JPEG", "MPO") else None
+
+
+def first_image(path: str) -> str:
+    """`path` as ImageMagick is told to read its first image alone. With an index ImageMagick
+    expands `%d` and the like in the name, so a `%` of the name's own is doubled."""
+    return path.replace("%", "%%") + "[0]"
+
+
+def source_args(path: str, format: str | None) -> list[str]:
+    """The picture to render of a file of `format`, as Pillow names it."""
+    if format == "ICO":
+        return [path]
+    return [first_image(path), *(["-coalesce"] if format in ("GIF", "WEBP") else [])]
 
 
 def plan_scale(plan: Plan, display: tuple[int, int]) -> float:
@@ -152,10 +198,10 @@ def decode_size(stored: tuple[int, int], angle: int, plans: list[Plan]) -> tuple
     return math.ceil(stored[0] * scale), math.ceil(stored[1] * scale)
 
 
-def pipeline_args(source: str, angle: int, mirror: bool, plans: list[Plan], decode: tuple[int, int] | None = None) -> list[str]:
+def pipeline_args(source: str, angle: int, mirror: bool, plans: list[Plan], decode: tuple[int, int] | None = None, format: str | None = None) -> list[str]:
     """Everything after `magick`. Rotation is counter-clockwise, which ImageMagick spells negative."""
     args = ["-define", f"jpeg:size={decode[0]}x{decode[1]}"] if decode else []
-    args += [source, *FILTER_ARGS, *STRIP_ARGS]
+    args += [*source_args(source, format), *FILTER_ARGS, *STRIP_ARGS]
     if angle:
         args += ["-rotate", str(-angle), "+repage"]
     if mirror:
@@ -165,8 +211,11 @@ def pipeline_args(source: str, angle: int, mirror: bool, plans: list[Plan], deco
         if plan.crop is not None:
             args += crop_args(plan.crop)
         args += fit_args(plan.width, plan.height, plan.fit)
-        args += ["-quality", str(plan.quality if plan.quality is not None else 60)]
-        args += ["-print", f"target {index} %w %h\\n", "-write", f"{plan.format}:{plan.temp}", "+delete", ")"]
+        raw = plan.format == RAW_FORMAT
+        if raw and plan.fit == "contain" and (plan.width or plan.height):
+            args += even_args()
+        args += RAW_ARGS if raw else ["-quality", str(plan.quality if plan.quality is not None else DEFAULT_QUALITY)]
+        args += ["-print", f"target {index} %w %h{' %[opaque] %z' if raw else ''}\\n", "-write", f"{plan.format}:{plan.temp}", "+delete", ")"]
     args += ["-print", "frame %w %h\\n", "null:"]
     return args
 
@@ -175,20 +224,30 @@ def pipeline_args(source: str, angle: int, mirror: bool, plans: list[Plan], deco
 class Rendered:
     frame: tuple[int, int]
     sizes: list[tuple[int, int]]
+    # The outputs with transparency, by their place in the list; known of `RAW_FORMAT` ones alone.
+    transparent: frozenset[int] = frozenset()
+    # Those of more than 8 bits a channel, likewise.
+    deep: frozenset[int] = frozenset()
 
 
 def parse_output(stdout: str, count: int) -> Rendered:
     frame: tuple[int, int] | None = None
     sizes: dict[int, tuple[int, int]] = {}
+    transparent: set[int] = set()
+    deep: set[int] = set()
     for line in stdout.splitlines():
         line = line.strip()
         if m := FRAME_LINE.match(line):
             frame = (int(m.group(1)), int(m.group(2)))
         elif m := TARGET_LINE.match(line):
             sizes[int(m.group(1))] = (int(m.group(2)), int(m.group(3)))
+            if m.group(4) == "False":
+                transparent.add(int(m.group(1)))
+            if m.group(5) and int(m.group(5)) > 8:
+                deep.add(int(m.group(1)))
     if frame is None or any(i not in sizes for i in range(count)):
         raise EmsError(TOOL_FAILED, "magick did not report every output it was asked for")
-    return Rendered(frame, [sizes[i] for i in range(count)])
+    return Rendered(frame, [sizes[i] for i in range(count)], frozenset(transparent), frozenset(deep))
 
 
 async def render(source: str, angle: int, mirror: bool, plans: list[Plan], *, timeout: float) -> Rendered:
@@ -198,9 +257,10 @@ async def render(source: str, angle: int, mirror: bool, plans: list[Plan], *, ti
     worker's priority a few of them starve a transcription's CPU-side decode and VAD while the
     card waits (ein/core#741).
     """
-    stored = jpeg_size(source)
+    header = read_header(source)
+    stored = jpeg_size(header)
     decode = decode_size(stored, angle, plans) if stored else None
-    done = await run([require("magick"), *pipeline_args(source, angle, mirror, plans, decode)], timeout=timeout, niceness=BACKGROUND_NICE)
+    done = await run([require("magick"), *pipeline_args(source, angle, mirror, plans, decode, header.format if header else None)], timeout=timeout, niceness=BACKGROUND_NICE)
     if done.code != 0:
         raise EmsError(TOOL_FAILED, f"magick failed: {done.tail() or f'exit {done.code}'}")
     rendered = parse_output(done.stdout.decode(errors="replace"), len(plans))

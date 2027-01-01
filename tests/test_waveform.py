@@ -62,7 +62,7 @@ async def test_waveform_targets_are_fitted_from_their_own_drawing(client, dirs, 
     body = r.json()
     assert r.status_code == 200, body
     assert drawn == {"boxes": [(320, 320), (512, 128)], "aspect": 4}
-    assert fitted == [("wave-0.png", 0, 320, 320, "contain", 55), ("wave-1.png", 0, 512, 128, "contain", 58)]
+    assert fitted == [("wave-0.png", 0, 320, 320, "fill", 55), ("wave-1.png", 0, 512, 128, "fill", 58)]
     assert body["result"]["targets"] == [
         {"path": str(rw / "320x320.avif"), "width": 320, "height": 320, "bytes": 4},
         {"path": str(rw / "512x512.avif"), "width": 512, "height": 128, "bytes": 4},
