@@ -1346,7 +1346,13 @@ A change of the configured embedder changes every stored vector's meaning: the c
 ### 4.21 `document.extract` _(implemented)_
 
 `{ "file", "ocr": "auto" | "always" | "never" }` →
-`{ "text": "…", "pages": 5, "method": "pdf-text" | "ocr" | "docx" | "odf" | "text" }`. An old Word
+`{ "text": "…", "pages": 5, "method": "pdf-text" | "ocr" | "docx" | "odf" | "text",
+"word_count": 812, "paragraphs": [{ "text": "Chapter 1", "heading": 1 }, { "text": "" }, …] }`. `paragraphs`
+is there for a Word file (`.docx`) alone: its paragraphs in their order, empty ones too, where `text` leaves
+those out. `heading` is 1–9 for a heading, by the paragraph's outline level or its style's, whatever the
+style is called, and 0 for the document's title or subtitle. A table's row is a paragraph, its cells with
+`|` between; a table of contents is left out. Tracked changes are read as accepted, in `text` too.
+A file that is damaged, or that unpacks to more than 32 MB of XML, 1 GB in all or 200,000 paragraphs, is `undecodable`. An old Word
 (`.doc`) or RTF file is converted to PDF by LibreOffice, as `document.renditions` converts it
 (§4.21b), and read as that PDF is; one LibreOffice cannot open is `undecodable`. `auto`
 reads a PDF page as a picture only when it carries no usable text layer (fewer than
